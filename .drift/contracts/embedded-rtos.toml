@@ -1,0 +1,103 @@
+drift = "0.3"
+id = "embedded-rtos"
+intent = "Verify lock-free SpscIrqRing zero-allocation IrqStatus semantics, task-level StaticQueue FIFO ordering and split rejected/evicted counters, closed queue FIFO drain then err_closed, caller-declared ISR blocking rejection, single-word atomic EventFlag bitmask/close/timeout, TaskTable permanent retirement lifecycle, and zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.rtos"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["rtos/*.v"]
+
+[cases.spsc-irq-ring-lockfree-fifo-full-and-closed-drain]
+at = ["unit"]
+writes = []
+when.operation = "rtos_spsc_irq_ring"
+when.int_limit = 2
+then.ok = true
+then.error_code = ""
+then.text_output = "full|closed"
+then.items = [10, 20]
+
+[cases.static-queue-drop-oldest-and-reject-new-split-counters]
+at = ["unit"]
+writes = []
+when.operation = "rtos_queue_overflow_counters"
+when.int_limit = 2
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 1
+then.items = [20, 30]
+
+[cases.static-queue-closed-drains-fifo-then-errors]
+at = ["unit"]
+writes = []
+when.operation = "rtos_queue_closed_drain"
+when.int_limit = 2
+then.ok = false
+then.error_code = "80503"
+then.category = "closed"
+then.int_output = 80503
+then.items = [1, 2]
+
+[cases.isr-context-rejects-blocking-push-pop-wait]
+at = ["unit"]
+writes = []
+when.operation = "rtos_isr_blocking_rejected"
+then.ok = false
+then.error_code = "80505"
+then.category = "unsupported"
+then.int_output = 80505
+then.int_secondary = 80505
+
+[cases.event-flag-single-word-atomic-match-clear-and-bit63-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rtos_event_flag_match"
+then.ok = false
+then.error_code = "80501"
+then.category = "invalid_input"
+then.int_output = 3
+then.int_secondary = 0
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.event-flag-wait-deadline-exceeded]
+at = ["unit"]
+writes = []
+when.operation = "rtos_event_flag_timeout"
+then.ok = false
+then.error_code = "80507"
+then.category = "timeout"
+
+[cases.task-table-permanent-retire-and-stale-ref-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rtos_task_table_lifecycle"
+when.int_limit = 2
+then.ok = false
+then.error_code = "80508"
+then.category = "conflict"
+then.int_output = 0
+then.text_output = "running"
+
+[cases.rtos-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "rtos_zero_unset"
+then.ok = false
+then.error_code = "80502"
+then.category = "invalid_input"
+then.int_output = 80501
+
+[approval]
+behavior_ref = "dr2b:270bb580993d"
+assurance_ref = "dr2a:f31265021510"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z

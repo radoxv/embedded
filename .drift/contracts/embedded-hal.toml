@@ -1,0 +1,104 @@
+drift = "0.3"
+id = "embedded-hal"
+intent = "Verify exclusive Pin claiming and double-claim rejection, Pin mode compatibility and release invalidation, unsupported pin function rejection, serialized Bus transfers and size ceiling enforcement, canceled/expired Bus context rejection, explicit Peripheral lifecycle, board capability enforcement, and zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.hal"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["hal/*.v"]
+
+[cases.pin-exclusive-claim-and-peripheral-pin-conflict-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hal_pin_double_claim"
+when.int_input = 1
+then.ok = false
+then.error_code = "80304"
+then.category = "conflict"
+then.int_output = 80316
+then.int_secondary = 80304
+
+[cases.pin-input-write-denied-and-release-invalidates]
+at = ["unit"]
+writes = []
+when.operation = "hal_pin_mode_and_release"
+when.int_input = 2
+then.ok = false
+then.error_code = "80306"
+then.category = "unsupported"
+then.int_output = 80305
+then.int_secondary = 0
+
+[cases.bus-protocol-mode-matrix-and-i2c-full-duplex-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hal_bus_mode_matrix"
+then.ok = false
+then.error_code = "80306"
+then.category = "unsupported"
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.bus-transfer-ok-and-max-bytes-enforced]
+at = ["unit"]
+writes = []
+when.operation = "hal_bus_transfer_limit"
+when.int_limit = 4
+when.text_arg = "ping"
+when.text_extra = "toolong"
+then.ok = false
+then.error_code = "80308"
+then.category = "limit_exceeded"
+then.int_output = 4
+then.int_secondary = 1
+then.text_output = "ping"
+
+[cases.bus-canceled-context-rejected-before-provider]
+at = ["unit"]
+writes = []
+when.operation = "hal_bus_canceled"
+then.ok = false
+then.error_code = "80309"
+then.category = "canceled"
+then.int_output = 0
+
+[cases.peripheral-terminal-close-rejects-reopen-and-read]
+at = ["unit"]
+writes = []
+when.operation = "hal_peripheral_lifecycle"
+then.ok = false
+then.error_code = "80303"
+then.category = "closed"
+then.int_output = 420
+then.int_secondary = 1
+then.int_tertiary = 80303
+
+[cases.bus-requires-supported-board-capability]
+at = ["unit"]
+writes = []
+when.operation = "hal_bus_missing_cap"
+then.ok = false
+then.error_code = "80307"
+then.category = "unsupported"
+
+[cases.hal-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "hal_zero_unset"
+then.ok = false
+then.error_code = "80302"
+then.category = "invalid_input"
+then.int_output = 80301
+
+[approval]
+behavior_ref = "dr2b:1e5339df838c"
+assurance_ref = "dr2a:489dea8d4171"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z

@@ -1,0 +1,95 @@
+drift = "0.3"
+id = "embedded-board"
+intent = "Verify explicit Board hardware inventory construction and lookup, honest .unknown resolution for undeclared capabilities, duplicate pin/peripheral/capability rejection, dangling peripheral pin reference rejection, contradictory DMA rejection, BoardProvider describe and nil validation, pin function validation, and zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.board"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["board/*.v"]
+
+[cases.board-valid-inventory-and-lookup]
+at = ["unit"]
+writes = []
+when.operation = "board_valid_lookup"
+when.text_arg = "eval-m4"
+then.ok = true
+then.error_code = ""
+then.text_output = "eval-m4"
+then.int_output = 2
+then.int_secondary = 1
+then.bool_output = true
+
+[cases.undeclared-capability-resolves-to-unknown]
+at = ["unit"]
+writes = []
+when.operation = "board_undeclared_capability"
+then.ok = false
+then.error_code = "80108"
+then.category = "unsupported"
+then.text_output = "unknown"
+then.bool_output = false
+
+[cases.duplicate-pin-id-rejected]
+at = ["unit"]
+writes = []
+when.operation = "board_duplicate_pin"
+then.ok = false
+then.error_code = "80103"
+then.category = "conflict"
+
+[cases.duplicate-peripheral-or-capability-rejected]
+at = ["unit"]
+writes = []
+when.operation = "board_duplicate_periph_cap"
+then.ok = false
+then.error_code = "80104"
+then.category = "conflict"
+then.int_output = 80105
+
+[cases.dangling-peripheral-pin-ref-rejected]
+at = ["unit"]
+writes = []
+when.operation = "board_dangling_pin_ref"
+when.int_input = 99
+then.ok = false
+then.error_code = "80106"
+then.category = "not_found"
+
+[cases.contradictory-dma-capability-rejected]
+at = ["unit"]
+writes = []
+when.operation = "board_dma_contradiction"
+then.ok = false
+then.error_code = "80101"
+then.category = "invalid_input"
+
+[cases.pin-claim-validation-rejects-unsupported-function]
+at = ["unit"]
+writes = []
+when.operation = "board_pin_unsupported_fn"
+then.ok = false
+then.error_code = "80107"
+then.category = "unsupported"
+
+[cases.board-provider-and-zero-value-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "board_provider_and_zero"
+then.ok = false
+then.error_code = "80102"
+then.category = "invalid_input"
+then.int_output = 80101
+then.bool_output = true
+
+[approval]
+behavior_ref = "dr2b:55c4a86903b5"
+assurance_ref = "dr2a:ad2f3f0dcd4d"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z

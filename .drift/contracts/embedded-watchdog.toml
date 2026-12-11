@@ -1,0 +1,102 @@
+drift = "0.3"
+id = "embedded-watchdog"
+intent = "Verify Watchdog initial .unknown health before first kick, monotonic .healthy/.degraded/.expired transitions and callback invocation, windowed early kick atomic rejection, clock domain and regression rejection, record_reset disarming and ResetReason preservation, read-only health purity with is_safety_supervisor false, bounded event history, and zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.watchdog"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["watchdog/*.v"]
+
+[cases.unknown-before-first-kick-then-healthy]
+at = ["unit"]
+writes = []
+when.operation = "wdg_unknown_then_healthy"
+then.ok = true
+then.error_code = ""
+then.text_output = "unknown->healthy"
+then.int_output = 1
+then.bool_output = false
+
+[cases.degraded-threshold-and-expiry-triggers-callback-once]
+at = ["unit"]
+writes = []
+when.operation = "wdg_degraded_and_expire"
+then.ok = false
+then.error_code = "80608"
+then.category = "timeout"
+then.text_output = "degraded->expired"
+then.int_output = 1
+then.int_secondary = 1
+
+[cases.windowed-early-kick-preserves-deadline-and-sequence]
+at = ["unit"]
+writes = []
+when.operation = "wdg_window_early_kick"
+then.ok = false
+then.error_code = "80607"
+then.category = "conflict"
+then.int_output = 1
+then.int_secondary = 1
+then.bool_output = true
+
+[cases.clock-domain-regression-and-deadline-overflow-rejected]
+at = ["unit"]
+writes = []
+when.operation = "wdg_clock_guards"
+then.ok = false
+then.error_code = "80605"
+then.category = "invalid_input"
+then.int_output = 80606
+then.int_secondary = 80609
+
+[cases.record-reset-disarms-and-preserves-reason]
+at = ["unit"]
+writes = []
+when.operation = "wdg_record_reset"
+then.ok = true
+then.error_code = ""
+then.text_output = "brownout"
+then.int_output = 1
+then.bool_output = false
+
+[cases.health-is-pure-readonly-and-never-safety-supervisor]
+at = ["unit"]
+writes = []
+when.operation = "wdg_health_purity"
+then.ok = true
+then.error_code = ""
+then.text_output = "expired"
+then.int_output = 0
+then.bool_output = false
+
+[cases.history-ring-bounded-and-drainable]
+at = ["unit"]
+writes = []
+when.operation = "wdg_history_drain"
+when.int_limit = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.int_secondary = 0
+
+[cases.watchdog-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "wdg_zero_unset"
+then.ok = false
+then.error_code = "80602"
+then.category = "invalid_input"
+then.int_output = 80601
+
+[approval]
+behavior_ref = "dr2b:6fcec3aa789d"
+assurance_ref = "dr2a:d7fc96c9d53a"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z

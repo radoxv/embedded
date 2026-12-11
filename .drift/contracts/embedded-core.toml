@@ -1,0 +1,105 @@
+drift = "0.3"
+id = "embedded-core"
+intent = "Verify root embedded version parity, Device power-state transition legality and capability gating, error atomicity on illegal transitions, bounded sensor read deadline enforcement with non-hard-RT disclosure, FixedBuffer I/O limits and overflow atomicity, and closed/zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded"
+writes = []
+reads = ["embedded.board", "embedded.drivers", "embedded.staticmem"]
+indirect = ["embedded.board", "embedded.drivers", "embedded.staticmem"]
+
+[bind]
+code = ["embedded.v"]
+
+[cases.version-parity-and-non-hard-rt-flag]
+at = ["unit"]
+writes = []
+when.operation = "version_and_device_flags"
+then.ok = true
+then.error_code = ""
+then.text_output = "0.1.0"
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.power-transition-provider-vs-simulated-provenance]
+at = ["unit"]
+writes = []
+when.operation = "power_transition_valid"
+when.flag = true
+then.ok = true
+then.error_code = ""
+then.text_output = "provider_observed:sleep->active"
+then.int_output = 2
+
+[cases.power-transition-illegal-rejected-atomically]
+at = ["unit"]
+writes = []
+when.operation = "power_transition_illegal"
+then.ok = false
+then.error_code = "80004"
+then.category = "conflict"
+then.text_output = "off"
+
+[cases.power-sleep-requires-board-capability-and-provider-fail-marks-unknown]
+at = ["unit"]
+writes = []
+when.operation = "power_sleep_and_provider_fail"
+then.ok = false
+then.error_code = "80008"
+then.category = "unsupported"
+then.int_output = 80009
+then.text_output = "unknown"
+
+[cases.bounded-read-measures-provider-latency-and-report-overrun]
+at = ["unit"]
+writes = []
+when.operation = "bounded_read_observed_latency"
+when.int_input = 5000000
+when.int_arg = 2000000
+when.int_extra = 7000000
+then.ok = true
+then.error_code = ""
+then.int_output = 2000000
+then.int_secondary = 2000000
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.bounded-read-fail-on-miss-rejects-overrun]
+at = ["unit"]
+writes = []
+when.operation = "bounded_read_missed"
+when.int_input = 1000000
+when.int_arg = 3000000
+then.ok = false
+then.error_code = "80005"
+then.category = "timeout"
+
+[cases.fixed-buffer-enforces-io-limit-atomically]
+at = ["unit"]
+writes = []
+when.operation = "fixed_buffer_limit"
+when.int_limit = 8
+when.int_input = 12
+then.ok = false
+then.error_code = "80007"
+then.category = "limit_exceeded"
+then.int_output = 4
+
+[cases.device-closed-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "device_closed_and_zero"
+then.ok = false
+then.error_code = "80003"
+then.category = "closed"
+then.int_output = 80002
+then.int_secondary = 80001
+
+[approval]
+behavior_ref = "dr2b:e52d9b26a9e9"
+assurance_ref = "dr2a:123eec78588f"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:17:13Z

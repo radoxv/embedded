@@ -1,0 +1,100 @@
+drift = "0.3"
+id = "embedded-drivers"
+intent = "Verify versioned affine Calibration with kernels.units quantities, expired calibration rejection under require_valid_calibration, degraded tagging under allow_expired_degraded, saturation clamping, atomic rejection of unit dimension mismatch, board capability validation, clock domain enforcement, and closed/zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.drivers"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["drivers/*.v"]
+
+[cases.calibrated-reading-good-with-provenance-and-value]
+at = ["unit"]
+writes = []
+when.operation = "driver_calibrated_good"
+when.int_input = 2535
+then.ok = true
+then.error_code = ""
+then.int_output = 2535
+then.int_secondary = 1
+then.int_tertiary = 2535
+then.text_output = "good:25.35"
+
+[cases.expired-calibration-rejected-under-strict-policy]
+at = ["unit"]
+writes = []
+when.operation = "driver_expired_strict"
+when.int_input = 2500
+then.ok = false
+then.error_code = "80405"
+then.category = "timeout"
+
+[cases.expired-degraded-and-raw-uncalibrated-scalar-unit]
+at = ["unit"]
+writes = []
+when.operation = "driver_expired_and_raw"
+when.int_input = 2500
+then.ok = true
+then.error_code = ""
+then.text_output = "degraded_expired_calibration|degraded_uncalibrated"
+then.int_output = 1
+then.bool_output = true
+
+[cases.calibration-saturation-stale-and-inexact-raw-rejected]
+at = ["unit"]
+writes = []
+when.operation = "driver_saturated_stale_inexact"
+when.int_input = 50000
+then.ok = false
+then.error_code = "80411"
+then.category = "corrupt"
+then.int_output = 125
+then.text_output = "saturated|stale"
+
+[cases.unit-dimension-mismatch-rejected-atomically]
+at = ["unit"]
+writes = []
+when.operation = "driver_unit_mismatch"
+then.ok = false
+then.error_code = "80407"
+then.category = "invalid_input"
+then.int_output = 1
+
+[cases.driver-missing-board-capability-rejected]
+at = ["unit"]
+writes = []
+when.operation = "driver_missing_capability"
+then.ok = false
+then.error_code = "80413"
+then.category = "unsupported"
+
+[cases.calibration-invalid-timestamp-rejected]
+at = ["unit"]
+writes = []
+when.operation = "driver_invalid_timestamp"
+then.ok = false
+then.error_code = "80406"
+then.category = "invalid_input"
+
+[cases.driver-terminal-close-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "driver_closed_zero_unset"
+then.ok = false
+then.error_code = "80403"
+then.category = "closed"
+then.int_output = 80402
+then.int_secondary = 80401
+then.int_tertiary = 80403
+
+[approval]
+behavior_ref = "dr2b:dd835eaaa119"
+assurance_ref = "dr2a:09c0fe62c4d9"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z

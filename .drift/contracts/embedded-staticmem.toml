@@ -1,0 +1,116 @@
+drift = "0.3"
+id = "embedded-staticmem"
+intent = "Verify StaticBuffer fixed-capacity aligned storage and atomic full rejection, BorrowedBuffer zero-allocation bounded operations, MemoryRegion permission/alignment/overlap/subregion checks, FixedPool generational acquire/release/exhaustion atomicity, stale and cross-pool handle rejection, and zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.staticmem"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["staticmem/*.v"]
+
+[cases.static-buffer-aligned-append-read-and-clear]
+at = ["unit"]
+writes = []
+when.operation = "static_buf_basic"
+when.int_limit = 32
+when.int_arg = 16
+when.text_arg = "hello"
+then.ok = true
+then.error_code = ""
+then.int_output = 5
+then.int_secondary = 0
+then.text_output = "hello"
+then.bool_output = true
+
+[cases.static-buffer-full-rejects-atomically]
+at = ["unit"]
+writes = []
+when.operation = "static_buf_full"
+when.int_limit = 8
+when.text_arg = "abcd"
+when.text_extra = "12345"
+then.ok = false
+then.error_code = "80204"
+then.category = "limit_exceeded"
+then.int_output = 4
+then.text_output = "abcd"
+
+[cases.borrowed-buffer-bounds-enforced-zero-alloc]
+at = ["unit"]
+writes = []
+when.operation = "borrowed_buf_bounds"
+when.int_limit = 6
+when.text_arg = "xyz"
+when.text_extra = "1234"
+then.ok = false
+then.error_code = "80204"
+then.category = "limit_exceeded"
+then.int_output = 3
+then.text_output = "xyz"
+
+[cases.memory-region-permission-and-alignment-enforced]
+at = ["unit"]
+writes = []
+when.operation = "region_perm_align"
+when.int_input = 4096
+when.int_limit = 1024
+then.ok = false
+then.error_code = "80205"
+then.category = "unsupported"
+then.int_output = 80206
+
+[cases.memory-region-overlap-and-subregion-checked]
+at = ["unit"]
+writes = []
+when.operation = "region_overlap_subregion"
+when.int_input = 8192
+when.int_limit = 512
+then.ok = true
+then.error_code = ""
+then.int_output = 256
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.fixed-pool-exhaustion-and-capacity-one-retirement]
+at = ["unit"]
+writes = []
+when.operation = "pool_exhaustion"
+when.int_limit = 1
+then.ok = false
+then.error_code = "80207"
+then.category = "limit_exceeded"
+then.int_output = 0
+then.int_secondary = 0
+then.int_tertiary = 1
+then.bool_output = true
+
+[cases.fixed-pool-stale-and-cross-pool-handles-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_stale_cross"
+when.int_limit = 2
+then.ok = false
+then.error_code = "80208"
+then.category = "conflict"
+then.int_output = 80209
+
+[cases.staticmem-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "staticmem_zero_unset"
+then.ok = false
+then.error_code = "80202"
+then.category = "invalid_input"
+then.int_output = 80201
+
+[approval]
+behavior_ref = "dr2b:f19d0ec1cefe"
+assurance_ref = "dr2a:1b8805831e8f"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z

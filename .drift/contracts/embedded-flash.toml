@@ -1,0 +1,104 @@
+drift = "0.3"
+id = "embedded-flash"
+intent = "Verify NOR flash erase-before-program enforcement under strict_erased_only and nor_bit_clear_only, non-overlapping partition validation, read_only and append_only permissions, monotonic wear tracking and fail_on_worn_out atomicity, CRC32C bit-flip corruption detection, injected torn_write non-atomic failure disclosure, and closed/zero-value/unset fail-closed behaviour."
+
+[use]
+profile = "embedded-api@1"
+
+[scope]
+surface = "embedded.flash"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["flash/*.v"]
+
+[cases.strict-erased-only-and-aligned-write-enforced]
+at = ["unit"]
+writes = []
+when.operation = "flash_strict_erased"
+then.ok = false
+then.error_code = "80709"
+then.category = "conflict"
+then.int_output = 80708
+then.bool_output = true
+
+[cases.nor-bit-clear-allows-one-to-zero-rejects-zero-to-one-at-last-byte]
+at = ["unit"]
+writes = []
+when.operation = "flash_nor_bit_clear"
+then.ok = false
+then.error_code = "80709"
+then.category = "conflict"
+then.int_output = 240
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.overlapping-partitions-rejected]
+at = ["unit"]
+writes = []
+when.operation = "flash_partition_overlap"
+then.ok = false
+then.error_code = "80705"
+then.category = "conflict"
+
+[cases.partition-permissions-read-only-and-append-only]
+at = ["unit"]
+writes = []
+when.operation = "flash_partition_perms"
+then.ok = false
+then.error_code = "80707"
+then.category = "unsupported"
+then.int_output = 80707
+then.int_secondary = 80707
+
+[cases.wear-stats-monotonic-and-worn-out-rejected]
+at = ["unit"]
+writes = []
+when.operation = "flash_wear_limit"
+when.int_limit = 2
+then.ok = false
+then.error_code = "80710"
+then.category = "limit_exceeded"
+then.int_output = 2
+then.int_secondary = 1
+
+[cases.crc32c-raw-bitflip-detected-and-read-into-atomic]
+at = ["unit"]
+writes = []
+when.operation = "flash_crc_bitflip"
+then.ok = false
+then.error_code = "80711"
+then.category = "corrupt"
+then.bool_output = true
+
+[cases.torn-write-fault-verifies-prefix-suffix-and-corrupt-read]
+at = ["unit"]
+writes = []
+when.operation = "flash_torn_write"
+when.int_arg = 16
+then.ok = false
+then.error_code = "80712"
+then.category = "unavailable"
+then.int_output = 80711
+then.int_secondary = 16
+then.int_tertiary = 48
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.flash-closed-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "flash_closed_zero_unset"
+then.ok = false
+then.error_code = "80703"
+then.category = "closed"
+then.int_output = 80702
+then.int_secondary = 80701
+
+[approval]
+behavior_ref = "dr2b:d19d06afc267"
+assurance_ref = "dr2a:f141e4d10564"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:14:33Z
