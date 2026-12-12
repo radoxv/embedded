@@ -1017,6 +1017,36 @@ fn short_write_bus_provider(user_data voidptr, ctx &bctx.Context, spec BusTransf
 	}
 }
 
+struct StallAfterPartialBusState {
+mut:
+	calls        int
+	received     [8]u8
+	received_len int
+}
+
+fn stall_after_partial_bus_provider(user_data voidptr, ctx &bctx.Context, spec BusTransferSpec, tx []u8, mut rx []u8) !BusTransferResult {
+	_ = ctx
+	_ = spec
+	_ = rx
+	mut st := unsafe { &StallAfterPartialBusState(user_data) }
+	st.calls++
+	if st.calls == 1 {
+		n := if tx.len > 2 { 2 } else { tx.len }
+		for i in 0 .. n {
+			st.received[st.received_len] = tx[i]
+			st.received_len++
+		}
+		return BusTransferResult{
+			tx_bytes: n
+			rx_bytes: 0
+		}
+	}
+	return BusTransferResult{
+		tx_bytes: 0
+		rx_bytes: 0
+	}
+}
+
 fn zero_progress_reader(user_data voidptr, mut buf []u8) !int {
 	_ = user_data
 	_ = buf
@@ -1246,6 +1276,43 @@ fn test_hal_bus_short_write_copy_zero_progress_and_transfer_shape() ! {
 	}
 	assert zprog.bytes_read == 0
 	assert zprog.bytes_written == 0
+
+	// Short write followed by zero-progress bus write (tx_bytes == 0) fails closed
+	// with err_provider_failed and preserves exact partial progress.
+	c_spi := h.claim_peripheral(20, .spi_bus)!
+	mut stall_st := StallAfterPartialBusState{}
+	mut sbus := new_bus(mut h, c_spi, BusConfig{
+		peripheral_id:      20
+		kind:               .spi
+		clock_hz:           1_000_000
+		max_transfer_bytes: 8
+		provider_fn:        stall_after_partial_bus_provider
+		user_data:          voidptr(&stall_st)
+	})!
+	defer {
+		sbus.destroy()
+	}
+	src4 := [u8(`A`), `B`, `C`, `D`]
+	defer {
+		unsafe { src4.free() }
+	}
+	mut sr4 := SliceReader{
+		data: src4
+	}
+	mut rref4 := byteio.new_reader_ref(mock_reader_read, voidptr(&sr4))!
+	mut sprog := byteio.TransferProgress{}
+	if _ := sbus.copy_to_bus(mut bg, mut rref4, 0, 4, mut &sprog) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_provider_failed
+		errors.destroy_error(err)
+	}
+	assert sprog.bytes_read == 4
+	assert sprog.bytes_written == 2
+	assert stall_st.received_len == 2
+	assert stall_st.received[0] == `A`
+	assert stall_st.received[1] == `B`
+	assert stall_st.calls == 2
 
 	// Bus.transfer buffer-shape checks.
 	tx := [u8(1), 2]
