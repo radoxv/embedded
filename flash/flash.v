@@ -521,9 +521,10 @@ pub fn (mut f FlashDevice) read_into(part_id u32, rel_page u32, mut dst []u8) !i
 		if corrupt_off > 0 {
 			st = pages.crc32c_update(st, f.data[byte_off..byte_off + corrupt_off])
 		}
-		mut flipped := [1]u8{}
+		mut flipped := []u8{len: 1, cap: 1}
 		flipped[0] = f.data[byte_off + corrupt_off] ^ corrupt_mask
-		st = pages.crc32c_update(st, flipped[..])
+		st = pages.crc32c_update(st, flipped)
+		unsafe { flipped.free() }
 		if corrupt_off + 1 < page_sz {
 			st = pages.crc32c_update(st, f.data[byte_off + corrupt_off + 1..byte_off + page_sz])
 		}

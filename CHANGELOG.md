@@ -4,6 +4,9 @@ All notable changes to `radoxv/embedded` are documented in this file.
 
 ## [Unreleased]
 
+- **`embedded.flash`:** avoid slicing a fixed-size `[1]u8` array as an anonymous call argument in `FlashDevice.read_into` corruption fault injection (eliminating a `-gc none` `new_array_from_c_array` leak caught by `vlint 0.3.4` `mem-fixed-array-slice-leak`).
+- Adopt `vlint` `0.3.4` (`72/72` rules + `--fail-on-warn --check-suppressions`) and align CI dependency pin to `radoxv/storage` `v0.1.4`.
+
 ## 0.1.0
 
 - Initial release across all 8 V6 embedded surfaces with explicit lifetimes,
