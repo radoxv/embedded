@@ -1,69 +1,22 @@
 # embedded
 
-[![CI](https://github.com/radoxv/embedded/actions/workflows/ci.yml/badge.svg)](https://github.com/radoxv/embedded/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![V 0.5.3](https://img.shields.io/badge/V-0.5.3-5d87bf.svg)
-[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-rad--ox-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/rad-ox)
+[![CI](https://img.shields.io/github/actions/workflow/status/radoxv/embedded/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/radoxv/embedded/actions/workflows/ci.yml)
+![V 0.5.3](https://img.shields.io/badge/V-0.5.3-5D87BF?style=flat-square)
+[![License: MIT](https://img.shields.io/badge/license-MIT-455A64?style=flat-square)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-rad--ox-EA4AAA?style=flat-square&logo=githubsponsors)](https://github.com/sponsors/rad-ox)
 
-Explicit-lifetime, fail-closed embedded systems and HAL/RTOS interoperability
-library for **V**: explicit target `Board` capability inventory without
-unverified hardware inference, static/fixed-pool memory policies
-(`StaticBuffer`, `BorrowedBuffer`, `FixedPool`, `MemoryRegion`), capability-
-and ownership-enforced HAL (`Hal`, `Pin`, `PeripheralClaim`, `Bus`,
-`Peripheral`, `Sample`), versioned civil-time temporally bounded sensor
-`Driver` & `Calibration` with `kernels.units` dimensional quantities,
-lock-free SPSC IRQ ring (`SpscIrqRing`), task-level `StaticQueue`, single-word
-atomic `EventFlag`, generational `TaskRef`/`TaskTable`, monotonic `Watchdog`
-health monitoring, and NOR `FlashDevice` geometry, erase-before-program,
-wear tracking, and fault injection.
+Embedded systems and HAL/RTOS interoperability primitives for V: target board
+inventories, static/fixed-pool buffers, capability-checked HAL, calibrated
+sensor drivers, SPSC IRQ rings and RTOS queues, software heartbeat watchdogs,
+and NOR flash geometry/wear tracking.
 
-- **Explicit lifecycle:** owning types (`Device`, `FixedBuffer`, `Board`,
-  `StaticBuffer`, `FixedPool`, `Hal`, `Bus`, `Peripheral`, `DeviceInfo`,
-  `Driver`, `SpscIrqRing`, `StaticQueue`, `EventFlag`, `TaskTable`, `Watchdog`,
-  `FlashDevice`, `FlashPage`) release heap memory and synchronization handles
-  idempotently via `close()` / `destroy()` (terminal `close()` on devices,
-  buses, peripherals, drivers, and flash). Non-owning views (`PinView`,
-  `PeripheralView`, `PartitionView`, `BorrowedBuffer`) never own or free memory.
-- **Mechanism separated from policy:** capability states (`.unknown` distinct
-  from `.unsupported`), memory region permissions, calibration expiry policies,
-  queue overflow policies, caller-declared ISR vs task execution contexts,
-  deadline overrun policies, watchdog window/history/expiry policies, and NOR
-  flash erase/program/wear-limit policies are always supplied explicitly. Zero
-  values and `.unset` enums fail closed.
-- **Honest real-time, safety, concurrency, and flash boundaries:**
-  - `Device.is_hard_realtime_certified()` is always `false`; `read_sensor_bounded`
-    samples `ctx.clock_source()` before and after the driver read, never
-    certifying WCET.
-  - `Watchdog` `Health.is_safety_supervisor` is always `false`; software
-    heartbeat monitoring never replaces an external hardware safety supervisor.
-  - `FlashDevice` `atomic_write_guaranteed` is always `false`; partial torn
-    writes under power loss are explicitly modeled via `storage.pages.FaultSpec`,
-    and simulated per-page CRC32C lives in an out-of-band side table
-    (representing spare/ECC metadata; raw NOR without spare area must embed
-    CRC in-band).
-  - `SpscIrqRing[T]` is lock-free and allocation-free strictly for 1 producer /
-    1 consumer on targets supporting 64-bit atomic load/store; `StaticQueue[T]`
-    is mutex-synchronized for task threads (not bare-metal IRQ-reentrant).
-  - `StaticBuffer` allocates once at construction and never reallocates;
-    zero-heap guarantees on a target MCU require binary/FFI verification (or
-    caller-backed `BorrowedBuffer`).
-- **Minimal acyclic DAG & ecosystem harmony:** supports default GC and
-  `-gc none`. Reuses the published upstream V6 stack —
-  [`radoxv/base`](https://github.com/radoxv/base) (`errors`, `clock`,
-  `context`, `realtime`, `resources`),
-  [`radoxv/memory`](https://github.com/radoxv/memory) (`memory`, `memory.layout`),
-  [`radoxv/kernels`](https://github.com/radoxv/kernels) (`kernels.units`),
-  [`radoxv/collections`](https://github.com/radoxv/collections) (`slots`,
-  `queue`, `bitset`),
-  [`radoxv/codec`](https://github.com/radoxv/codec) (`ChecksumPolicy`),
-  [`radoxv/tasks`](https://github.com/radoxv/tasks) (`byteio`), and
-  [`radoxv/storage`](https://github.com/radoxv/storage) (`storage.pages`
-  `crc32c`, `DurabilityMode`, `FaultSpec`) — with exact pinned tags in
-  [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+- **Explicit ownership:** devices, boards, pools, HAL handles, queues, watchdogs, and flash instances clean up idempotently via `close()`/`destroy()`; borrowed views never free memory.
+- **No silent hardware assumptions:** capabilities distinguish `.unknown` from `.unsupported`, ISR vs task contexts are checked explicitly, and `.unset` policies fail closed.
+- **GC and `-gc none`:** built over `base`, `memory`, `kernels`, `collections`, `codec`, `tasks`, and `storage`; Linux CI checks 0 leaks under ASan/LSan/UBSan.
 
 ## Installation
 
-Add `embedded` and its runtime dependencies to your `v.mod`:
+Add `embedded` and its direct dependencies to your `v.mod` (exact tested refs live in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 ```v
 Module {
@@ -84,189 +37,24 @@ Module {
 
 ## Quick Start
 
-Describe an explicit target `Board`, open a capability-checked `Device`, claim
-a `Pin` exclusively through `Hal`, take a calibrated bounded sensor `Reading`,
-and kick a monotonic windowed `Watchdog` under `-gc none`.
+Start a windowed monotonic `Watchdog` on a `ManualClock`, kick it within the
+allowed interval, and check its health status:
 
 ```v
 module main
 
 import base.clock
-import base.context as bctx
 import base.errors
-import base.realtime
-import base.resources
-import embedded
-import embedded.board
-import embedded.drivers
-import embedded.hal
 import embedded.watchdog
-import kernels.units
 import time
 
-fn mock_temp_read(user_data voidptr, ctx &bctx.Context) !hal.Sample {
-	ctx.check()!
-	clk := unsafe { &clock.ManualClock(user_data) }
-	now := clk.monotonic_now()!
-	return hal.Sample{
-		channel:   0
-		raw_value: 2500
-		timestamp: now
-		quality:   .valid
-		valid:     true
-	}
-}
-
 fn run() ! {
-	mut prof := realtime.new_profile('cortex-m4-sim', 'freertos-sim', .gc_none, .soft_deadline)!
-	defer {
-		prof.destroy()
-	}
-
-	pin_fns := [board.PinFunction.gpio_out, board.PinFunction.adc_in]
-	defer {
-		unsafe { pin_fns.free() }
-	}
-	pins := [
-		board.PinSpec{
-			id:        1
-			label:     'PA0'
-			functions: pin_fns
-		},
-	]
-	defer {
-		unsafe { pins.free() }
-	}
-	periph_pins := [u32(1)]
-	defer {
-		unsafe { periph_pins.free() }
-	}
-	periphs := [
-		board.PeripheralSpec{
-			id:           1
-			name:         'adc0'
-			kind:         .adc_unit
-			base_addr:    0x40012000
-			pin_ids:      periph_pins
-			max_clock_hz: 16_000_000
-			dma_capable:  false
-		},
-	]
-	defer {
-		unsafe { periphs.free() }
-	}
-	caps := [
-		board.Capability{
-			kind:  .gpio
-			state: .supported
-		},
-		board.Capability{
-			kind:  .adc
-			state: .supported
-		},
-		board.Capability{
-			kind:  .low_power_sleep
-			state: .supported
-		},
-	]
-	defer {
-		unsafe { caps.free() }
-	}
-
-	mut b := board.new_board(board.BoardConfig{
-		id:           'eval-m4'
-		revision:     'rev-a'
-		arch:         'armv7e-m'
-		profile:      &prof
-		pins:         pins
-		peripherals:  periphs
-		capabilities: caps
-	})!
-	defer {
-		b.destroy()
-	}
-
-	limit := resources.finite_limit(256)
-	mut dev := embedded.new_device(embedded.DeviceConfig{
-		board_ref:     &b
-		initial_power: .active
-		max_io_bytes:  limit
-	})!
-	defer {
-		dev.destroy()
-	}
-
-	mut h := hal.new_hal(&b, hal.HalConfig{
-		max_pins:        8
-		max_peripherals: 4
-		max_generation:  16
-	})!
-	defer {
-		h.destroy()
-	}
-	pin := h.claim_pin(1, .gpio_out, .output_push_pull)!
-	h.write_pin(pin, .high)!
-	assert h.read_pin(pin)! == .high
-	h.release_pin(pin)!
-
-	wall_start := clock.parse('2026-01-01T00:00:00Z')!
-	wall_valid_until := clock.parse('2027-01-01T00:00:00Z')!
-	mut clk := clock.new_manual_clock(wall_start, 1_000_000)!
+	wall := clock.parse('2026-01-01T00:00:00Z')!
+	mut clk := clock.new_manual_clock(wall, 1_000_000)!
 	defer {
 		clk.destroy()
 	}
 	t0 := clk.monotonic_now()!
-
-	adc_claim := h.claim_peripheral(1, .adc_unit)!
-	drv_caps := [board.CapabilityKind.adc]
-	defer {
-		unsafe { drv_caps.free() }
-	}
-	mut info := drivers.new_device_info(drivers.DeviceInfoConfig{
-		vendor_id:     0x1234
-		product_id:    0x0001
-		revision:      1
-		serial:        'SN-001'
-		peripheral_id: 1
-		unit:          units.unit_celsius()
-		capabilities:  drv_caps
-	})!
-	defer {
-		info.destroy()
-	}
-
-	mut drv := drivers.new_driver(mut h, adc_claim, drivers.DriverConfig{
-		info:                &info
-		expected_kind:       .adc_unit
-		required_capability: .adc
-		policy:              .require_valid_calibration
-		read_fn:             mock_temp_read
-		user_data:           voidptr(&clk)
-	})!
-	defer {
-		drv.destroy()
-	}
-	cal := drivers.new_calibration(drivers.CalibrationConfig{
-		version:     1
-		unit:        units.unit_celsius()
-		scale:       0.01
-		offset:      0.0
-		min_valid:   -40.0
-		max_valid:   125.0
-		issued_at:   wall_start
-		valid_until: wall_valid_until
-	})!
-	drv.set_calibration(cal)!
-	drv.open()!
-
-	ctx_src := clk.monotonic_source()!
-	ctx := bctx.background_with_clock(ctx_src)!
-	now_wall := clk.now()!
-	report := dev.read_sensor_bounded(&ctx, mut drv, now_wall, 5 * time.millisecond, .monotonic_manual,
-		.fail_on_miss)!
-	assert report.deadline_met
-	assert !report.is_hard_realtime_certified
-	assert report.reading.quality == .good
 
 	mut wdg := watchdog.new_watchdog(watchdog.WatchdogConfig{
 		clock_domain:          .monotonic_manual
@@ -281,9 +69,13 @@ fn run() ! {
 	defer {
 		wdg.destroy()
 	}
+
 	wdg.start(t0, .power_on)!
-	hb := wdg.kick(t0, 1)!
-	assert hb.sequence == 1
+	clk.advance(1 * time.millisecond)!
+	t1 := clk.monotonic_now()!
+	_ = wdg.kick(t1, 1)!
+	health := wdg.health(t1)!
+	assert health.status == .healthy && !health.is_safety_supervisor
 }
 
 fn main() {
@@ -295,79 +87,62 @@ fn main() {
 }
 ```
 
-See the [example entrypoint](examples/basic/main.v) covering all 8 embedded
-surfaces (`Device`/`FixedBuffer`, `Board`, `StaticBuffer`/`FixedPool`/`MemoryRegion`,
-`Hal`/`Bus`/`Peripheral`, `Driver`/`Calibration`, `StaticQueue`/`EventFlag`/`TaskTable`,
-`Watchdog`, and `FlashDevice`).
+See [`examples/basic/main.v`](examples/basic/main.v) for all 8 modules (board
+profiles, HAL pin claiming, calibrated sensor drivers, RTOS queues, and NOR
+flash fault injection, verified leak-free with `make lsan`).
 
 ## Modules
 
-| Module | Import | V6 Surface | Use it for |
-|---|---|---|---|
-| [Embedded](docs/modules/embedded.md) | `import embedded` | `embedded` | `Device` handle, observed `PowerState` transitions, `FixedBuffer` bounded I/O, deadline-checked `BoundedReadReport` |
-| [Board](docs/modules/board.md) | `import embedded.board` | `embedded.board` | Explicit target `Board`, `PinSpec`, `PeripheralSpec`, tri-state `Capability` (`.unknown` distinct from `.unsupported`), `BoardProvider` |
-| [StaticMem](docs/modules/staticmem.md) | `import embedded.staticmem` | `embedded.memory` | Fixed-capacity aligned `StaticBuffer`, zero-alloc `BorrowedBuffer`, generational `FixedPool[T]`, permission/alignment-checked `MemoryRegion` |
-| [HAL](docs/modules/hal.md) | `import embedded.hal` | `embedded.hal` | Exclusive `Pin` claiming, serialized context-checked `Bus`, explicit-lifecycle `Peripheral`, timestamped `Sample` |
-| [Drivers](docs/modules/drivers.md) | `import embedded.drivers` | `embedded.drivers` | Versioned temporally bounded `Calibration` (`kernels.units`), verifiable `DeviceInfo`, quality-tagged `Reading`, `Driver` adapter |
-| [RTOS](docs/modules/rtos.md) | `import embedded.rtos` | `embedded.rtos` | ISR-context enforcement, bounded `InterruptEvent`, fixed-capacity `StaticQueue[T]`, atomic `EventFlag`, generational `TaskRef`/`TaskTable` |
-| [Watchdog](docs/modules/watchdog.md) | `import embedded.watchdog` | `embedded.watchdog` | Monotonic `Heartbeat`, windowed/timeout `Watchdog`, explicit `.unknown` vs `.healthy`/`.degraded`/`.expired` `Health`, `ResetReason` history |
-| [Flash](docs/modules/flash.md) | `import embedded.flash` | `embedded.flash` | NOR `FlashGeometry`, erase-before-program `FlashDevice`, `FlashPage`, measured/estimated `WearStats`, non-overlapping `Partition`, CRC32C & fault injection |
+`embedded.staticmem` avoids shadowing `radoxv/memory` in V's module resolver.
 
-> **Why `embedded.staticmem` instead of `embedded.memory`?** Naming the
-> static-memory submodule `staticmem/` avoids shadowing the upstream
-> `radoxv/memory` module in V's module resolver (where a top-level `memory/`
-> directory causes `import memory` inside `embedded` to resolve locally and
-> fail). See [docs/architecture.md](docs/architecture.md).
+| Module | Import | Summary |
+| :--- | :--- | :--- |
+| [Embedded](docs/modules/embedded.md) | `import embedded` | `Device`, `PowerState` transitions, `FixedBuffer`, deadline-checked `BoundedReadReport` |
+| [Board](docs/modules/board.md) | `import embedded.board` | `Board`, `PinSpec`, `PeripheralSpec`, tri-state `Capability`, `BoardProvider` |
+| [StaticMem](docs/modules/staticmem.md) | `import embedded.staticmem` | Fixed-capacity `StaticBuffer`, zero-alloc `BorrowedBuffer`, `FixedPool[T]`, `MemoryRegion` |
+| [HAL](docs/modules/hal.md) | `import embedded.hal` | Exclusive `Pin` claims, serialized `Bus`, `Peripheral`, timestamped `Sample` |
+| [Drivers](docs/modules/drivers.md) | `import embedded.drivers` | Temporally bounded `Calibration` (`kernels.units`), `DeviceInfo`, `Reading`, `Driver` |
+| [RTOS](docs/modules/rtos.md) | `import embedded.rtos` | ISR-context guards, `SpscIrqRing[T]`, `StaticQueue[T]`, atomic `EventFlag`, `TaskTable` |
+| [Watchdog](docs/modules/watchdog.md) | `import embedded.watchdog` | Monotonic `Heartbeat`, windowed/timeout `Watchdog`, `Health`, `ResetReason` history |
+| [Flash](docs/modules/flash.md) | `import embedded.flash` | NOR `FlashGeometry`, erase-before-program `FlashDevice`, `WearStats`, `PartitionSpec`/`PartitionView`, fault injection |
 
-## Honest Boundaries & Limits
+## Scope & Limits
 
-- **No implicit hard real-time / WCET certification:** timing checks compare
-  monotonic `clock.Instant` against `base.realtime.Deadline` on an explicit
-  clock domain. Observed timing never proves worst-case execution time, and
-  `Device.is_hard_realtime_certified()` always returns `false`.
-- **No safety supervisor claim:** `Watchdog` monitors software heartbeats on a
-  monotonic clock and records provider-reported `ResetReason` values;
-  `Health.is_safety_supervisor` always returns `false`.
-- **No implicit flash atomicity:** NOR flash programming can tear mid-page on
-  power loss (`FlashInfo.atomic_write_guaranteed` is always `false`). Callers
-  requiring power-loss atomicity must build explicit A/B dual-slot or journaled
-  commits with CRC32C verification.
-- **No unverified MCU zero-allocation claims:** `StaticBuffer` allocates its
-  backing buffer once at construction and performs zero reallocations during
-  read/write/append/clear; `BorrowedBuffer` operates over caller-owned storage
-  with zero heap allocations. Any hard zero-heap guarantee on target hardware
-  must be verified against the compiled binary/FFI boundary.
+- **Not hard real-time or WCET-certified:** deadline checks compare monotonic timestamps without proving worst-case execution time (`Device.is_hard_realtime_certified()` is always `false`).
+- **Software watchdog, not a hardware safety supervisor:** `watchdog.Health.is_safety_supervisor` is always `false`.
+- **No atomic NOR flash writes or wear-leveling:** `FlashDevice` tracks wear and models torn power-loss writes (`atomic_write_guaranteed == false`); use A/B slots or journaled commits for power-loss atomicity.
+- **Target MCU zero-heap claims:** `StaticBuffer` allocates once at construction and `BorrowedBuffer` uses caller storage; strict zero-heap guarantees on MCU hardware require binary/FFI verification. `SpscIrqRing[T]` is lock-free only for 1 producer / 1 consumer on 64-bit-atomic targets; `StaticQueue[T]` is mutex-backed for task threads.
 
 ## Documentation
 
-- [Architecture and import DAG](docs/architecture.md) · [API design](docs/api-design.md)
-- [Ownership, lifetime, and concurrency](docs/ownership-lifetime.md) · [Mathematical laws](docs/laws.md)
-- [DRIFT contracts](docs/contract.md) · [Testing](docs/testing.md) · [Governance](docs/governance.md) · [Evidence](docs/evidence.md)
-- [Release checklist](docs/release.md)
+- [Architecture & Import DAG](docs/architecture.md) · [API Design](docs/api-design.md)
+- [Ownership, Lifetime & Concurrency](docs/ownership-lifetime.md) · [Mathematical Laws](docs/laws.md)
+- [Behaviour Contracts (DRIFT)](docs/contract.md) · [Testing](docs/testing.md) · [Governance](docs/governance.md) · [Evidence](docs/evidence.md) · [Release Checklist](docs/release.md)
 
 ## Verification & Development
 
-Pinned toolchain baselines live in machine-readable files: compiler version in
-[`.v-version`](.v-version) (`V 0.5.3`) and [`tools/v-commit`](tools/v-commit),
-static policy schema in [`vlint.toml`](vlint.toml), and DRIFT CLI/source pins
-in [`tools/drift/cli-version`](tools/drift/cli-version) and
-[`tools/drift/revision`](tools/drift/revision) (8 contracts / 64 cases).
-
-Install the pinned runtime dependencies declared in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) into `~/.vmodules/` or
-check them out as sibling directories (`base`, `collections`, `memory`,
-`kernels`, `codec`, `tasks`, `storage`).
+Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
+[`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 64
+cases, all owner-approved). Install dependencies in `~/.vmodules` or as sibling
+checkouts.
 
 ```sh
-make check   # imports, docs and Quick Start, external probe, fmt, vet, tests,
-             # ASan/LSan/UBSan, TSan, lint, bridge provenance, DRIFT check/sweep/gate
-make package # reproducible source archive and SHA256SUMS in .build/dist
+V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate (includes lsan + local tsan)
+make package                                  # reproducible source archive and SHA256SUMS in .build/dist
 ```
 
-[Organization CI](https://github.com/radoxv/.github) runs documentation checks,
-native Linux and Windows tests, and Linux sanitizer, external-probe, and
-`vlint` checks. The local DRIFT gate is separate from ordinary CI; see
-[docs/governance.md](docs/governance.md) and [docs/evidence.md](docs/evidence.md).
+<details>
+<summary>Individual verification targets</summary>
+
+`make check-imports`, `make check-docs`, `make ext-probe`, `make fmt`, `make vet`, `make test`, `make lsan`, `make tsan`, `make lint`, `make bridge-provenance`, `make drift-check`, `make drift-sweep`, and `make drift-gate`.
+
+</details>
+
+Shared CI in [`radoxv/.github`](https://github.com/radoxv/.github) runs docs
+checks, native Linux/Windows tests, Linux ASan/LSan/UBSan checks, `vlint`, and
+DRIFT schema validation (TSan runs locally via `make tsan`). The mutation-backed
+DRIFT gate runs locally and on protected releases.
 
 ## Community & Support
 
@@ -375,4 +150,6 @@ native Linux and Windows tests, and Linux sanitizer, external-probe, and
 - [Support](https://github.com/radoxv/.github/blob/main/SUPPORT.md) · [Security reporting](.github/SECURITY.md) · [Changelog](CHANGELOG.md)
 - Sponsor development on GitHub Sponsors: [rad-ox](https://github.com/sponsors/rad-ox)
 
-Released under the [MIT License](LICENSE).
+## License
+
+MIT — see [`LICENSE`](LICENSE).
