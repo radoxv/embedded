@@ -195,7 +195,7 @@ fn make_test_ts(unix_sec i64) !clock.Timestamp {
 }
 
 fn test_version_and_device_creation() ! {
-	assert version == '0.1.0'
+	assert version == '0.1.1'
 
 	mut prof := realtime.new_profile('cortex-m4', 'freertos', .gc_none, .soft_deadline)!
 	defer {

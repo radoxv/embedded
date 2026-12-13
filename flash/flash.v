@@ -517,18 +517,9 @@ pub fn (mut f FlashDevice) read_into(part_id u32, rel_page u32, mut dst []u8) !i
 	if !has_corrupt {
 		actual_crc = pages.crc32c(f.data[byte_off..byte_off + page_sz])
 	} else {
-		mut st := pages.crc32c_init()
-		if corrupt_off > 0 {
-			st = pages.crc32c_update(st, f.data[byte_off..byte_off + corrupt_off])
-		}
-		mut flipped := []u8{len: 1, cap: 1}
-		flipped[0] = f.data[byte_off + corrupt_off] ^ corrupt_mask
-		st = pages.crc32c_update(st, flipped)
-		unsafe { flipped.free() }
-		if corrupt_off + 1 < page_sz {
-			st = pages.crc32c_update(st, f.data[byte_off + corrupt_off + 1..byte_off + page_sz])
-		}
-		actual_crc = pages.crc32c_finalize(st)
+		f.data[byte_off + corrupt_off] ^= corrupt_mask
+		actual_crc = pages.crc32c(f.data[byte_off..byte_off + page_sz])
+		f.data[byte_off + corrupt_off] ^= corrupt_mask
 	}
 
 	is_prog := f.programmed_pages.test(abs_page) or { false }

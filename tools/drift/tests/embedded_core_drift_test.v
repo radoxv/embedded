@@ -11,6 +11,7 @@ import embedded.board
 import embedded.drivers
 import embedded.hal
 import kernels.units
+import os
 import time
 import x.json2
 
@@ -120,6 +121,36 @@ fn power_obs_label(obs embedded.PowerObservation) string {
 	}
 }
 
+fn read_vmod_version() !string {
+	raw := os.read_file('v.mod')!
+	defer {
+		unsafe { raw.free() }
+	}
+	needle := "version: '"
+	mut pos := 0
+	for pos + needle.len <= raw.len {
+		mut matched := true
+		for j in 0 .. needle.len {
+			if raw[pos + j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			start := pos + needle.len
+			mut end := start
+			for end < raw.len && raw[end] != `'` {
+				end++
+			}
+			if end > start && end < raw.len {
+				return raw[start..end].clone()
+			}
+		}
+		pos++
+	}
+	return errors.new_literal(embedded.err_invalid_config, .invalid_input, 'v.mod version not found')
+}
+
 fn power_state_label(st embedded.PowerState) string {
 	return match st {
 		.unset { 'unset' }
@@ -163,7 +194,13 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			defer {
 				dev.destroy()
 			}
-			text_out = embedded.version
+			vmod_ver := read_vmod_version()!
+			text_out = if embedded.version != '' && embedded.version == vmod_ver {
+				'matches_vmod'
+			} else {
+				'mismatch'
+			}
+			unsafe { vmod_ver.free() }
 			bool_out = dev.is_valid()
 			bool_sec = dev.is_hard_realtime_certified()
 		}

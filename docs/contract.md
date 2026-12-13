@@ -33,7 +33,7 @@ Every case below binds concrete setup (`when.*`) and named output slot semantics
 integers.
 
 ### `embedded-core.toml` (`embedded`, 8 cases)
-- `version-parity-and-non-hard-rt-flag`: `text_output="0.1.0"`, `bool_output=dev.is_valid()`, `bool_secondary=dev.is_hard_realtime_certified()` (`false`).
+- `version-parity-and-non-hard-rt-flag`: `text_output="matches_vmod"` (verifying `embedded.version` equals `v.mod` `version`), `bool_output=dev.is_valid()`, `bool_secondary=dev.is_hard_realtime_certified()` (`false`).
 - `power-transition-provider-vs-simulated-provenance`: transitions `active -> sleep -> active` with provider callback; `text_output="provider_observed:sleep->active"`, `int_output=2` (provider invocation count).
 - `power-transition-illegal-rejected-atomically`: attempts illegal `off -> sleep`; returns `80004` (`conflict`), `text_output="off"` (unchanged state).
 - `power-sleep-requires-board-capability-and-provider-fail-marks-unknown`: requests `.sleep` on board lacking `.low_power_sleep` (`80008` `unsupported`), then triggers failing `power_fn` on sleep-capable board (`int_output=80009`, `text_output="unknown"`).
