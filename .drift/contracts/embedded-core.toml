@@ -20,7 +20,7 @@ writes = []
 when.operation = "version_and_device_flags"
 then.ok = true
 then.error_code = ""
-then.text_output = "0.1.0"
+then.text_output = "matches_vmod"
 then.bool_output = true
 then.bool_secondary = false
 
@@ -99,7 +99,7 @@ then.int_output = 80002
 then.int_secondary = 80001
 
 [approval]
-behavior_ref = "dr2b:e52d9b26a9e9"
+behavior_ref = "dr2b:2f29d5679940"
 assurance_ref = "dr2a:123eec78588f"
 by = "Lukasz Radkiewicz"
-at = 2026-12-11T19:17:13Z
+at = 2026-12-13T10:35:25Z
