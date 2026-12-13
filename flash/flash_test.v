@@ -748,3 +748,145 @@ fn test_flash_program_aligned_torn_write_prefix_suffix_and_crc_invalid() ! {
 		assert b == 0x99
 	}
 }
+
+fn test_flash_corrupt_byte_fault_offsets_lifetimes_and_dst_atomicity() ! {
+	parts := [
+		PartitionSpec{
+			id:           1
+			name:         'crc_rw'
+			start_sector: 0
+			sector_count: 1
+			access:       .read_write
+			checksum:     codec.ChecksumPolicy.crc32c
+		},
+		PartitionSpec{
+			id:           2
+			name:         'nocrc_rw'
+			start_sector: 1
+			sector_count: 1
+			access:       .read_write
+			checksum:     codec.ChecksumPolicy.none_checksum
+		},
+	]
+	defer {
+		unsafe { parts.free() }
+	}
+	mut fl := new_flash_memory(make_cfg(.strict_erased_only, .fail_on_worn_out, 10), parts)!
+	defer {
+		fl.destroy()
+	}
+
+	page_sz := 64
+	mut pat := []u8{len: page_sz}
+	for i in 0 .. page_sz {
+		pat[i] = u8((i * 7 + 0x13) & 0xff)
+	}
+	defer {
+		unsafe { pat.free() }
+	}
+	fl.program_page(1, 0, pat)!
+	fl.program_page(2, 0, pat)!
+
+	mut dst := fill_bytes(page_sz, 0x6c)
+	defer {
+		unsafe { dst.free() }
+	}
+	mut raw := fill_bytes(page_sz, 0)
+	defer {
+		unsafe { raw.free() }
+	}
+
+	// 1. One-shot corrupt_byte across first (0), mid (page_sz/2), and last (page_sz-1) offsets:
+	//    returns err_corrupt_page, leaves dst untouched, does not mutate underlying flash data,
+	//    and clears automatically so the subsequent read succeeds cleanly.
+	offsets := [0, page_sz / 2, page_sz - 1]
+	defer {
+		unsafe { offsets.free() }
+	}
+	for off in offsets {
+		for i in 0 .. page_sz {
+			dst[i] = 0x6c
+		}
+		fl.set_fault(pages.FaultSpec{
+			kind:           .corrupt_byte
+			lifetime:       .one_shot
+			after_ops:      1
+			corrupt_offset: off
+			corrupt_mask:   0x81
+		})!
+		if _ := fl.read_into(1, 0, mut dst) {
+			assert false, 'one-shot corrupt_byte must fail CRC verification'
+		} else {
+			assert errors.code_of(err) == err_corrupt_page
+			errors.destroy_error(err)
+		}
+		for b in dst {
+			assert b == 0x6c
+		}
+		// Underlying flash bytes remain intact; second read succeeds without fault.
+		_ = fl.raw_page_bytes_into(1, 0, mut raw)!
+		assert raw == pat
+		n := fl.read_into(1, 0, mut dst)!
+		assert n == page_sz
+		assert dst == pat
+	}
+
+	// 2. Sticky (persistent) corrupt_byte with after_ops=2: first read succeeds, subsequent
+	//    reads repeatedly fail with err_corrupt_page preserving dst until clear_fault().
+	mut fl2 := new_flash_memory(make_cfg(.strict_erased_only, .fail_on_worn_out, 10), parts)!
+	defer {
+		fl2.destroy()
+	}
+	fl2.program_page(1, 0, pat)!
+	fl2.program_page(2, 0, pat)!
+	fl2.set_fault(pages.FaultSpec{
+		kind:           .corrupt_byte
+		lifetime:       .sticky
+		after_ops:      2
+		corrupt_offset: page_sz / 2
+		corrupt_mask:   0x55
+	})!
+	// 1st read (< after_ops): succeeds.
+	assert fl2.read_into(1, 0, mut dst)! == page_sz
+	assert dst == pat
+	// 2nd and 3rd reads (>= after_ops): repeatedly fail err_corrupt_page, dst untouched.
+	for _ in 0 .. 3 {
+		for i in 0 .. page_sz {
+			dst[i] = 0xa5
+		}
+		if _ := fl2.read_into(1, 0, mut dst) {
+			assert false, 'persistent corrupt_byte must keep failing until cleared'
+		} else {
+			assert errors.code_of(err) == err_corrupt_page
+			errors.destroy_error(err)
+		}
+		for b in dst {
+			assert b == 0xa5
+		}
+		_ = fl2.raw_page_bytes_into(1, 0, mut raw)!
+		assert raw == pat
+	}
+	// After clear_fault(), read_into succeeds with exact programmed data.
+	fl2.clear_fault()
+	assert fl2.read_into(1, 0, mut dst)! == page_sz
+	assert dst == pat
+
+	// 3. Unchecked partition (ChecksumPolicy.none_checksum): corrupt_byte flips only
+	//    dst[corrupt_off] while leaving stored flash bytes untouched.
+	for off in offsets {
+		fl2.set_fault(pages.FaultSpec{
+			kind:           .corrupt_byte
+			lifetime:       .one_shot
+			after_ops:      1
+			corrupt_offset: off
+			corrupt_mask:   0xff
+		})!
+		assert fl2.read_into(2, 0, mut dst)! == page_sz
+		for i in 0 .. page_sz {
+			expected := if i == off { pat[i] ^ u8(0xff) } else { pat[i] }
+			assert dst[i] == expected
+		}
+		_ = fl2.raw_page_bytes_into(2, 0, mut raw)!
+		assert raw == pat
+	}
+}

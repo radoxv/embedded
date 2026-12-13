@@ -4,7 +4,20 @@ All notable changes to `radoxv/embedded` are documented in this file.
 
 ## [Unreleased]
 
-- **`embedded.flash`:** avoid slicing a fixed-size `[1]u8` array as an anonymous call argument in `FlashDevice.read_into` corruption fault injection (eliminating a `-gc none` `new_array_from_c_array` leak caught by `vlint 0.3.4` `mem-fixed-array-slice-leak`).
+## 0.1.1
+
+- **`embedded.flash`:** make `FlashDevice.read_into` genuinely zero-allocation
+  on the `FaultKind.corrupt_byte` fault-injection path (eliminating both the
+  `v0.1.0` `-gc none` `new_array_from_c_array` leak and the temporary 1-byte
+  heap buffer) and add LSan regression tests covering offsets `0`, `page_sz/2`,
+  `page_sz-1`, `.one_shot`/`.sticky` lifetimes, `err_corrupt_page`, and
+  `dst` atomicity.
+- **CI:** enable ThreadSanitizer (`run_tsan: true`) in `.github/workflows/ci.yml`
+  and pin `v-library-ci` `v1.0.3` / `v-library-release` `v1.0.2` to their current
+  reachable tag commits.
+- **DRIFT (`embedded-core`):** decouple `version-parity-and-non-hard-rt-flag`
+  from the literal `"0.1.0"` so it verifies parity between `embedded.version`
+  and `v.mod`.
 - Adopt `vlint` `0.3.4` (`72/72` rules + `--fail-on-warn --check-suppressions`) and align CI dependency pin to `radoxv/storage` `v0.1.4`.
 
 ## 0.1.0
