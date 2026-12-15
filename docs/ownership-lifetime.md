@@ -33,11 +33,14 @@ leaves the struct in its zero (uninitialized, fail-closed) state. Do not call
 
 ### Non-Owning Views & Value Types (Zero Heap Ownership)
 
-The following types carry **no `destroy()` method** and never free memory:
+The following types carry **no `destroy()` method**, hold zero heap ownership,
+and perform zero heap allocations on valid operations (fallible methods still
+box standard `base.errors` literals on rejection):
 - Pure value structs: `Capability`, `MemoryRegion`, `Pin`, `Sample`,
-  `Calibration`, `Reading`, `InterruptEvent`, `TaskRef`, `Heartbeat`,
-  `Health`, `WatchdogEvent`, `FlashGeometry`, `WearStats`, `FlashInfo`,
-  `BoundedReadReport`.
+  `Calibration`, `Reading`, `ScalarMedianFilter`, `IntMedianFilter`,
+  `MedianFilter3`, `MedianFilter5`, `MedianFilter7`, `MedianFilter9`,
+  `InterruptEvent`, `TaskRef`, `Heartbeat`, `Health`, `WatchdogEvent`,
+  `FlashGeometry`, `WearStats`, `FlashInfo`, `BoundedReadReport`.
 - Non-owning views (valid strictly while the parent owning object remains
   alive and unmutated): `board.PinView`, `board.PeripheralView`,
   `flash.PartitionView`, `staticmem.BorrowedBuffer` (borrows caller-owned

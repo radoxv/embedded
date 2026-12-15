@@ -11,7 +11,7 @@ API but never override approved contracts in `.drift/contracts/embedded-*.toml`.
 - **Typed profile:** [`.drift/profiles/embedded-api@1.toml`](../.drift/profiles/embedded-api@1.toml).
 - **Vendored V bridge:** `tools/drift/bridges/drift_v/` verified by
   `make bridge-provenance` (`PROVENANCE.sha256`).
-- **Scope:** 8 contracts / 64 cases (8 cases per module), each bound to its
+- **Scope:** 8 contracts / 68 cases (8 cases per module, 12 cases for `embedded.drivers`), each bound to its
   production code via `[bind].code` (verified by `make drift-sweep`) and tested
   under `-W -gc none` with assertion-mutant verification (`make drift-gate`).
 
@@ -26,7 +26,7 @@ API but never override approved contracts in `.drift/contracts/embedded-*.toml`.
 - Local `make drift-gate` does not replace owner-controlled protected CI or
   signed release acceptance (see [docs/governance.md](governance.md)).
 
-## 3. Contract & Scenario Registry (8 Contracts / 64 Cases)
+## 3. Contract & Scenario Registry (8 Contracts / 68 Cases)
 
 Every case below binds concrete setup (`when.*`) and named output slot semantics
 (`then.*`) so owner contract review does not depend on interpreting opaque
@@ -72,7 +72,7 @@ integers.
 - `bus-requires-supported-board-capability`: creating SPI bus on board without `.spi` -> `80307` (`unsupported`).
 - `hal-zero-value-and-unset-fail-closed`: zero-value `Hal` -> `80302`, `.unset` `PinMode` -> `int_output=80301`.
 
-### `embedded-drivers.toml` (`embedded.drivers`, 8 cases)
+### `embedded-drivers.toml` (`embedded.drivers`, 12 cases)
 - `calibrated-reading-good-with-provenance-and-value`: `raw=2535`, `scale=0.01`, `offset=0.0` -> `int_output=raw=2535`, `int_secondary=cal_version=1`, `int_tertiary=scaled_centi=2535`, `text_output="good:25.35"`.
 - `expired-calibration-rejected-under-strict-policy`: civil `now > valid_until` under `.require_valid_calibration` -> `80405` (`timeout`).
 - `expired-degraded-and-raw-uncalibrated-scalar-unit`: expired under `.allow_expired_degraded` (`int_output=cal_version=1`) + uncalibrated under `.raw_uncalibrated` (`bool_output=unit_is_scalar=true`), `text_output="degraded_expired_calibration|degraded_uncalibrated"`.
@@ -81,6 +81,10 @@ integers.
 - `driver-missing-board-capability-rejected`: driver requiring undeclared board capability fails `80413`.
 - `calibration-invalid-timestamp-rejected`: unset `clock.Timestamp{}` fails `80406`.
 - `driver-terminal-close-zero-value-and-unset-fail-closed`: read on closed driver -> `80403`, zero-value driver -> `int_output=80402`, `.unset` policy -> `int_secondary=80401`, reopen after close -> `int_tertiary=80403`.
+- `median-network-fixed-sizes-and-extremes`: computes comparison-network medians across `N = 3, 5, 7, 9` (`items=[8, 7, 6, 5]`), verifies exact comparator counts `3|7|13|19` (`int_output=3`, `int_secondary=7`, `int_tertiary=19`), overflow-free `min_i64`/`max_i64`/`min_i32`/`max_i32` (`bool_output=true`), and `-0.0` canonicalization (`bool_secondary=true`).
+- `median-network-rejects-nonfinite-and-unsupported-window`: rejects `NaN` (`int_output=80411`), `+Inf` (`int_secondary=80411`), zero-value filter (`int_tertiary=80402`), `.unset` window (`bool_output=true`), and unsupported length `4` (`80414` `invalid_input`).
+- `median-filter-reading-sliding-window-and-quality-policy`: verifies warmup `80416` (`int_secondary`), atomic `.require_all_good` rejection `80411` (`int_tertiary`, `bool_output=true`), and `MedianFilter5` `.propagate_worst_quality` median (`int_output=2000`) propagating `"saturated|stale|degraded_expired_calibration"` (`bool_secondary=true`, never `.good`).
+- `median-filter-reading-rejects-unit-and-provenance-mismatch-atomically`: rejects Kelvin offset mismatch (`int_output=80407`), peripheral mismatch (`int_secondary=80415`), calibration version mismatch (`int_tertiary=80415`), and Pascal dimension mismatch (`80407` `invalid_input`), leaving prior median intact (`bool_output=true`, `text_output="preserved:2500"`).
 
 ### `embedded-rtos.toml` (`embedded.rtos`, 8 cases)
 - `spsc-irq-ring-lockfree-fifo-full-and-closed-drain`: cap=2, pushes `[10, 20]`, 3rd push returns `.full`, `close()`, drains `[10, 20]` then returns `.closed` (`text_output="full|closed"`, `items=[10, 20]`).

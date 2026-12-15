@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "embedded-drivers"
-intent = "Verify versioned affine Calibration with kernels.units quantities, expired calibration rejection under require_valid_calibration, degraded tagging under allow_expired_degraded, saturation clamping, atomic rejection of unit dimension mismatch, board capability validation, clock domain enforcement, and closed/zero-value/unset fail-closed behaviour."
+intent = "Verify versioned affine Calibration with kernels.units quantities, expired calibration rejection under require_valid_calibration, degraded tagging under allow_expired_degraded, saturation clamping, atomic rejection of unit dimension mismatch, board capability validation, clock domain enforcement, closed/zero-value/unset fail-closed behaviour, and fixed comparison-network median filters (N=3,5,7,9) with ReadingQuality propagation and provenance coherence."
 
 [use]
 profile = "embedded-api@1"
@@ -92,6 +92,62 @@ then.category = "closed"
 then.int_output = 80402
 then.int_secondary = 80401
 then.int_tertiary = 80403
+
+[cases.median-network-fixed-sizes-and-extremes]
+at = ["unit"]
+writes = []
+when.operation = "median_network_sizes"
+when.samples = [9, 1, 8, 2, 7, 3, 6, 4, 5]
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.int_secondary = 7
+then.int_tertiary = 19
+then.bool_output = true
+then.bool_secondary = true
+then.text_output = "3|7|13|19"
+then.items = [8, 7, 6, 5]
+
+[cases.median-network-rejects-nonfinite-and-unsupported-window]
+at = ["unit"]
+writes = []
+when.operation = "median_network_invalid"
+when.int_input = 4
+then.ok = false
+then.error_code = "80414"
+then.category = "invalid_input"
+then.int_output = 80411
+then.int_secondary = 80411
+then.int_tertiary = 80402
+then.bool_output = true
+
+[cases.median-filter-reading-sliding-window-and-quality-policy]
+at = ["unit"]
+writes = []
+when.operation = "median_filter_reading_quality"
+when.samples = [1000, 2000, 3000, 50000, 1500]
+then.ok = true
+then.error_code = ""
+then.int_output = 2000
+then.int_secondary = 80416
+then.int_tertiary = 80411
+then.bool_output = true
+then.bool_secondary = true
+then.text_output = "saturated|stale|degraded_expired_calibration"
+
+[cases.median-filter-reading-rejects-unit-and-provenance-mismatch-atomically]
+at = ["unit"]
+writes = []
+when.operation = "median_filter_reading_mismatch"
+when.int_input = 2500
+then.ok = false
+then.error_code = "80407"
+then.category = "invalid_input"
+then.int_output = 80407
+then.int_secondary = 80415
+then.int_tertiary = 80415
+then.bool_output = true
+then.text_output = "preserved:2500"
 
 [approval]
 behavior_ref = "dr2b:dd835eaaa119"

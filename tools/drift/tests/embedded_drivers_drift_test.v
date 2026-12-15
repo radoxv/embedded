@@ -10,6 +10,7 @@ import embedded.drivers
 import embedded.hal
 import kernels.units
 import math
+import time
 import x.json2
 
 struct DriftDriverState {
@@ -117,6 +118,12 @@ fn make_drift_driver_board(prof &realtime.ExecutionProfile, with_i2c bool) !boar
 
 fn make_drift_ts(unix_sec i64) !clock.Timestamp {
 	return clock.new_timestamp(unix_sec, 0, 0, .utc_z, 0, .system_utc)
+}
+
+fn check_drift_f32_nz_bits(nz32 f32) !u64 {
+	m1 := drivers.median3_f32(nz32, nz32, nz32)!
+	m2 := drivers.median3_f32(f32(1.0), nz32, f32(-1.0))!
+	return u64(math.f32_bits(m1)) | u64(math.f32_bits(m2))
 }
 
 fn run_drivers_case(mut ctx drift_v.DriftContext, case_id string) ! {
@@ -699,6 +706,319 @@ fn run_drivers_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'median_network_sizes' {
+			raw_items := ctx.when_any(case_id, 'samples')!.as_array()
+			mut arr := []i64{len: raw_items.len, cap: raw_items.len}
+			defer {
+				unsafe { arr.free() }
+			}
+			for i in 0 .. raw_items.len {
+				arr[i] = raw_items[i].i64()
+			}
+			m3 := drivers.median_i64(arr[0..3])!
+			m5 := drivers.median_i64(arr[0..5])!
+			m7 := drivers.median_i64(arr[0..7])!
+			m9 := drivers.median_i64(arr[0..9])!
+			items_out = []json2.Any{cap: 4}
+			items_out << json2.Any(m3)
+			items_out << json2.Any(m5)
+			items_out << json2.Any(m7)
+			items_out << json2.Any(m9)
+
+			int_out = i64(drivers.MedianWindow.w3.comparison_count())
+			int_sec = i64(drivers.MedianWindow.w5.comparison_count())
+			int_tert = i64(drivers.MedianWindow.w9.comparison_count())
+			text_out = '${drivers.MedianWindow.w3.comparison_count()}|${drivers.MedianWindow.w5.comparison_count()}|${drivers.MedianWindow.w7.comparison_count()}|${drivers.MedianWindow.w9.comparison_count()}'
+			free_text = true
+
+			ext_i64 := drivers.median3_i64(min_i64, max_i64, min_i64 + 1) == min_i64 + 1
+			ext_i32 := drivers.median3_i32(min_i32, max_i32, min_i32 + 1) == min_i32 + 1
+			bool_out = ext_i64 && ext_i32
+
+			nz64 := math.f64_from_bits(u64(0x8000_0000_0000_0000))
+			nz32 := math.f32_from_bits(u32(0x8000_0000))
+			c64_a := drivers.median3_f64(nz64, nz64, nz64)!
+			c64_b := drivers.median3_f64(1.0, nz64, -1.0)!
+			c32_bits := check_drift_f32_nz_bits(nz32)!
+			bool_sec = math.f64_bits(c64_a) == u64(0) && math.f64_bits(c64_b) == u64(0)
+				&& c32_bits == u64(0)
+		}
+		'median_network_invalid' {
+			bad_len := int(ctx.when_int(case_id, 'int_input')!)
+			if _ := drivers.median3_f64(math.nan(), 1.0, 2.0) {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if _ := drivers.median5_f64(1.0, math.inf(1), 2.0, 3.0, 4.0) {
+			} else {
+				int_sec = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			zf := drivers.ScalarMedianFilter{}
+			if _ := zf.median() {
+			} else {
+				int_tert = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if _ := drivers.new_scalar_median_filter(.unset) {
+			} else {
+				bool_out = errors.code_of(err) == drivers.err_invalid_config
+				errors.destroy_error(err)
+			}
+			mut bad_buf := []f64{len: bad_len, cap: bad_len}
+			defer {
+				unsafe { bad_buf.free() }
+			}
+			if _ := drivers.median_f64(bad_buf) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'median_filter_reading_quality' {
+			raw_items := ctx.when_any(case_id, 'samples')!.as_array()
+			obs := make_drift_ts(1500)!
+			inst := clock.monotonic_now()
+			cal := drivers.new_calibration(drivers.CalibrationConfig{
+				version:     1
+				unit:        units.unit_celsius()
+				scale:       0.01
+				offset:      0.0
+				min_valid:   -40.0
+				max_valid:   125.0
+				issued_at:   make_drift_ts(1000)!
+				valid_until: make_drift_ts(2000)!
+			})!
+			mut f3 := drivers.new_median_filter3(drivers.MedianFilterConfig{
+				unit:                 units.unit_celsius()
+				source_peripheral_id: 10
+				calibration_version:  1
+				quality_policy:       .require_all_good
+			})!
+			q0, qual0 := cal.apply(raw_items[0].i64(), obs)!
+			f3.push(drivers.Reading{
+				value:                q0
+				raw_value:            raw_items[0].i64()
+				quality:              qual0
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			if _ := f3.median() {
+			} else {
+				int_sec = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			q1, qual1 := cal.apply(raw_items[1].i64(), obs)!
+			q2, qual2 := cal.apply(raw_items[2].i64(), obs)!
+			f3.push(drivers.Reading{
+				value:                q1
+				raw_value:            raw_items[1].i64()
+				quality:              qual1
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			f3.push(drivers.Reading{
+				value:                q2
+				raw_value:            raw_items[2].i64()
+				quality:              qual2
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			if _ := f3.push(drivers.Reading{
+				value:                q1
+				raw_value:            raw_items[1].i64()
+				quality:              .stale
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			}) {
+			} else {
+				int_tert = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			m3 := f3.median()!
+			bool_out = m3.quality == .good && i64(math.round(m3.value.value() * 100.0)) == 2000
+
+			mut f5 := drivers.new_median_filter5(drivers.MedianFilterConfig{
+				unit:                 units.unit_celsius()
+				source_peripheral_id: 10
+				calibration_version:  1
+				quality_policy:       .propagate_worst_quality
+			})!
+			for i in 0 .. 5 {
+				rv := raw_items[i].i64()
+				qi, qu := cal.apply(rv, obs)!
+				f5.push(drivers.Reading{
+					value:                qi
+					raw_value:            rv
+					quality:              qu
+					timestamp:            inst
+					observed_at:          obs
+					source_peripheral_id: 10
+					calibration_version:  1
+				})!
+			}
+			m5_sat := f5.median()!
+			int_out = i64(math.round(m5_sat.value.value() * 100.0))
+			f5.push(drivers.Reading{
+				value:                q1
+				raw_value:            raw_items[1].i64()
+				quality:              .stale
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			m5_stale := f5.median()!
+			exp_obs := make_drift_ts(2500)!
+			q_exp, qual_exp := cal.apply(2200, exp_obs)!
+			f5.push(drivers.Reading{
+				value:                q_exp
+				raw_value:            2200
+				quality:              qual_exp
+				timestamp:            inst
+				observed_at:          exp_obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			m5_exp := f5.median()!
+			bool_sec = m5_sat.quality != .good && m5_stale.quality != .good
+				&& m5_exp.quality != .good
+			if m5_sat.quality == .saturated && m5_stale.quality == .stale
+				&& m5_exp.quality == .degraded_expired_calibration {
+				text_out = 'saturated|stale|degraded_expired_calibration'
+			}
+		}
+		'median_filter_reading_mismatch' {
+			base_raw := ctx.when_int(case_id, 'int_input')!
+			obs := make_drift_ts(1500)!
+			obs_later := make_drift_ts(1600)!
+			mut mc := clock.new_manual_clock(obs, 1000)!
+			defer {
+				mc.destroy()
+			}
+			inst := mc.monotonic_now()!
+			mc.advance(500 * time.nanosecond)!
+			inst_later := mc.monotonic_now()!
+			mut f3 := drivers.new_median_filter3(drivers.MedianFilterConfig{
+				unit:                 units.unit_celsius()
+				source_peripheral_id: 10
+				calibration_version:  1
+				quality_policy:       .require_all_good
+			})!
+			f3.push(drivers.Reading{
+				value:                units.new_quantity(f64(base_raw - 100) * 0.01, units.unit_celsius())!
+				raw_value:            base_raw - 100
+				quality:              .good
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			f3.push(drivers.Reading{
+				value:                units.new_quantity(f64(base_raw) * 0.01, units.unit_celsius())!
+				raw_value:            base_raw
+				quality:              .good
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			f3.push(drivers.Reading{
+				value:                units.new_quantity(f64(base_raw + 100) * 0.01, units.unit_celsius())!
+				raw_value:            base_raw + 100
+				quality:              .good
+				timestamp:            inst
+				observed_at:          obs
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+
+			if _ := f3.push(drivers.Reading{
+				value:                units.new_quantity(298.15, units.unit_kelvin())!
+				raw_value:            9999
+				quality:              .good
+				timestamp:            inst_later
+				observed_at:          obs_later
+				source_peripheral_id: 10
+				calibration_version:  1
+			}) {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if _ := f3.push(drivers.Reading{
+				value:                units.new_quantity(99.0, units.unit_celsius())!
+				raw_value:            9999
+				quality:              .good
+				timestamp:            inst_later
+				observed_at:          obs_later
+				source_peripheral_id: 99
+				calibration_version:  1
+			}) {
+			} else {
+				int_sec = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if _ := f3.push(drivers.Reading{
+				value:                units.new_quantity(99.0, units.unit_celsius())!
+				raw_value:            9999
+				quality:              .good
+				timestamp:            inst_later
+				observed_at:          obs_later
+				source_peripheral_id: 10
+				calibration_version:  2
+			}) {
+			} else {
+				int_tert = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if _ := f3.push(drivers.Reading{
+				value:                units.new_quantity(101325.0, units.unit_pascal())!
+				raw_value:            9999
+				quality:              .good
+				timestamp:            inst_later
+				observed_at:          obs_later
+				source_peripheral_id: 10
+				calibration_version:  1
+			}) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			preserved := f3.median()!
+			centi := i64(math.round(preserved.value.value() * 100.0))
+			// Verify eviction order after rejections proves ring head was never shifted.
+			f3.push(drivers.Reading{
+				value:                units.new_quantity(f64(base_raw + 500) * 0.01, units.unit_celsius())!
+				raw_value:            base_raw + 500
+				quality:              .good
+				timestamp:            inst_later
+				observed_at:          obs_later
+				source_peripheral_id: 10
+				calibration_version:  1
+			})!
+			next_med := f3.median()!
+			next_centi := i64(math.round(next_med.value.value() * 100.0))
+			bool_out = f3.len() == 3 && centi == base_raw && preserved.raw_value == base_raw
+				&& preserved.timestamp.nanos() == 1000
+				&& preserved.observed_at.unix_seconds() == 1500
+				&& next_centi == base_raw + 100
+			text_out = 'preserved:${centi}'
+			free_text = true
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -748,6 +1068,10 @@ fn test_embedded_drivers_contract() ! {
 		'driver-missing-board-capability-rejected',
 		'calibration-invalid-timestamp-rejected',
 		'driver-terminal-close-zero-value-and-unset-fail-closed',
+		'median-network-fixed-sizes-and-extremes',
+		'median-network-rejects-nonfinite-and-unsupported-window',
+		'median-filter-reading-sliding-window-and-quality-policy',
+		'median-filter-reading-rejects-unit-and-provenance-mismatch-atomically',
 	]
 	defer {
 		unsafe { cases.free() }

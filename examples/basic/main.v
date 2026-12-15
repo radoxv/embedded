@@ -373,6 +373,18 @@ fn run_hal_driver_device(b &board.Board, clk &clock.ManualClock, wall_start cloc
 	report := dev.read_sensor_bounded(&ctx, mut drv, now_wall, 5 * time.millisecond, .monotonic_manual,
 		.fail_on_miss)!
 	assert report.deadline_met
+
+	mut mf := drivers.new_median_filter3(drivers.MedianFilterConfig{
+		unit:                 units.unit_celsius()
+		source_peripheral_id: 1
+		calibration_version:  1
+		quality_policy:       .require_all_good
+	})!
+	mf.push(report.reading)!
+	mf.push(drv.read(&ctx, now_wall)!)!
+	mf.push(drv.read(&ctx, now_wall)!)!
+	filtered := mf.median()!
+	assert filtered.quality == .good && filtered.value.value() == 25.0
 }
 
 fn run_tour() ! {
