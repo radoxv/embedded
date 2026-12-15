@@ -106,7 +106,7 @@ flash fault injection, verified leak-free with `make lsan`).
 | [Board](docs/modules/board.md) | `import embedded.board` | `Board`, `PinSpec`, `PeripheralSpec`, tri-state `Capability`, `BoardProvider` |
 | [StaticMem](docs/modules/staticmem.md) | `import embedded.staticmem` | Fixed-capacity `StaticBuffer`, zero-alloc `BorrowedBuffer`, `FixedPool[T]`, `MemoryRegion` |
 | [HAL](docs/modules/hal.md) | `import embedded.hal` | Exclusive `Pin` claims, serialized `Bus`, `Peripheral`, timestamped `Sample` |
-| [Drivers](docs/modules/drivers.md) | `import embedded.drivers` | Temporally bounded `Calibration` (`kernels.units`), `DeviceInfo`, `Reading`, `Driver` |
+| [Drivers](docs/modules/drivers.md) | `import embedded.drivers` | Temporally bounded `Calibration` (`kernels.units`), `DeviceInfo`, `Reading`, `Driver`, and zero-alloc fixed comparison-network median filters (`N = 3, 5, 7, 9`) |
 | [RTOS](docs/modules/rtos.md) | `import embedded.rtos` | ISR-context guards, `SpscIrqRing[T]`, `StaticQueue[T]`, atomic `EventFlag`, `TaskTable` |
 | [Watchdog](docs/modules/watchdog.md) | `import embedded.watchdog` | Monotonic `Heartbeat`, windowed/timeout `Watchdog`, `Health`, `ResetReason` history |
 | [Flash](docs/modules/flash.md) | `import embedded.flash` | NOR `FlashGeometry`, erase-before-program `FlashDevice`, `WearStats`, `PartitionSpec`/`PartitionView`, fault injection |
@@ -128,8 +128,8 @@ flash fault injection, verified leak-free with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 64
-cases, all owner-approved). Install dependencies in `~/.vmodules` or as sibling
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 68
+cases, owner-governed under DRIFT). Install dependencies in `~/.vmodules` or as sibling
 checkouts.
 
 ```sh

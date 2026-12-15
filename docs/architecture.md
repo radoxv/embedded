@@ -26,13 +26,13 @@ watchdog/                       # Layer 0: `embedded.watchdog` (Watchdog, Heartb
 flash/                          # Layer 0: `embedded.flash` (FlashDevice, FlashGeometry, FlashPage, WearStats, Partition)
 hal/                            # Layer 1: `embedded.hal` (Hal, Pin, Bus, Peripheral, Sample)
 rtos/                           # Layer 1: `embedded.rtos` (StaticQueue, EventFlag, InterruptEvent, TaskRef, TaskTable)
-drivers/                        # Layer 2: `embedded.drivers` (Driver, Calibration, DeviceInfo, Reading)
+drivers/                        # Layer 2: `embedded.drivers` (Driver, Calibration, DeviceInfo, Reading, MedianFilter3/5/7/9)
 docs/
   architecture.md               # This document
   api-design.md                 # Design Standard 0.2 rules and API review checklist
   ownership-lifetime.md         # GC default & -gc none ownership, zero-boxing callbacks, ISR/task concurrency, error atomicity
   laws.md                       # Mathematical laws and independent oracles per module
-  contract.md                   # DRIFT 0.3 assurance boundary and 64-case scenario registry
+  contract.md                   # DRIFT 0.3 assurance boundary and 68-case scenario registry
   testing.md                    # Verification gates (unit, laws, fault/corruption, LSan, TSan, vlint, Windows check, DRIFT)
   governance.md                 # Owner-controlled DRIFT governance activation
   evidence.md                   # Evidence capture and reproducibility
@@ -41,7 +41,7 @@ docs/
 .drift/
   config.toml                   # Area configuration (owner approval required)
   profiles/embedded-api@1.toml  # Typed domain profile
-  contracts/embedded-*.toml     # 8 behavioural contracts (8 cases each = 64 cases)
+  contracts/embedded-*.toml     # 8 behavioural contracts (68 cases total)
 vlint.toml                      # Fail-closed schema v2 policy (gc_none = true, v_version = "0.5.3")
 examples/basic/                 # Compilable runnable tour across all 8 surfaces
 tools/                          # Dev-only scripts, tools/v-commit, and tools/drift/ (bridge, tests, runners)
@@ -74,14 +74,14 @@ radoxv/embedded (Phase 07 — Specialist / Vertical):
             embedded.watchdog   ──► base.{errors,clock,realtime}, collections.queue
             embedded.flash      ──► base.errors, codec, collections.bitset, memory, storage.pages
 
-External runtime dependencies (zero cycles):
-  radoxv/storage     (v0.1.2) ──► radoxv/{tasks,codec,collections,kernels,memory,base}
-  radoxv/tasks       (v0.1.1) ──► radoxv/{collections,memory,base}
-  radoxv/codec       (v0.1.1) ──► radoxv/{kernels,memory,base}
-  radoxv/collections (v0.1.1) ──► radoxv/{memory,base}
-  radoxv/kernels     (v0.2.1) ──► radoxv/{memory,base}
-  radoxv/memory      (v0.1.1) ──► radoxv/base
-  radoxv/base        (v0.2.2) ──► vlib only
+External runtime dependencies (zero cycles; exact tested refs in `.github/workflows/ci.yml`):
+  radoxv/storage     ──► radoxv/{tasks,codec,collections,kernels,memory,base}
+  radoxv/tasks       ──► radoxv/{collections,memory,base}
+  radoxv/codec       ──► radoxv/{kernels,memory,base}
+  radoxv/collections ──► radoxv/{memory,base}
+  radoxv/kernels     ──► radoxv/{memory,base}
+  radoxv/memory      ──► radoxv/base
+  radoxv/base        ──► vlib only
 ```
 
 ### Runtime vs Dev Import Separation

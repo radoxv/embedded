@@ -4,6 +4,34 @@ All notable changes to `radoxv/embedded` are documented in this file.
 
 ## [Unreleased]
 
+## 0.2.0
+
+- **`embedded.drivers` (`AD-70`):** add pure-value, zero-heap fixed comparison-network
+  median primitives for odd window sizes `N = 3, 5, 7, 9` (optimal oblivious median
+  selection networks with exact comparator counts `3, 7, 13, 19`):
+  - Stateless O(1) comparison-network functions `median3/5/7/9_{f64,f32,i64,i32}`
+    and bounded-slice helpers `median_{f64,f32,i64,i32}` with fail-closed `NaN`/`Inf`
+    and unsupported-window rejection, `-0.0` canonicalization to `+0.0`, and
+    overflow-free signed integer comparisons across `min_i32..max_i32` and
+    `min_i64..max_i64`.
+  - Pure-value bounded sliding-window filters `ScalarMedianFilter` (`f64`),
+    `IntMedianFilter` (`i64`), and calibrated `Reading` filters `MedianFilter3`,
+    `MedianFilter5`, `MedianFilter7`, and `MedianFilter9` (zero heap allocations,
+    no `destroy()`), enforcing exact unit, `source_peripheral_id`, and
+    `calibration_version` coherence, explicit `MedianQualityPolicy`
+    (`.require_all_good` / `.propagate_worst_quality`), and non-enum-order
+    `combine_reading_quality` worst-quality propagation.
+  - Add local error codes `err_unsupported_window` (`80414`),
+    `err_provenance_mismatch` (`80415`), and `err_window_not_ready` (`80416`).
+  - Verify with exhaustive 0-1 principle (`2^3, 2^5, 2^7, 2^9`), exhaustive
+    permutations (`3!, 5!, 7!`), randomized reference-sort oracles, `-gc none`
+    ASan/LSan/UBSan (0 leaks), and 4 new DRIFT cases in `embedded-drivers.toml`
+    (8 contracts / 68 cases).
+- **CI & Release:** align upstream `v_deps` pins (`base@v0.2.4`,
+  `collections@v0.2.0`, `kernels@v0.3.0`, `codec@v0.2.0`, `tasks@v0.2.0`,
+  `storage@v0.1.5`; keeping `memory@v0.2.0`) and enable
+  `attach_drift_evidence: true` in `.github/workflows/release.yml`.
+
 ## 0.1.1
 
 - **`embedded.flash`:** make `FlashDevice.read_into` genuinely zero-allocation
