@@ -150,7 +150,7 @@ then.bool_output = true
 then.text_output = "preserved:2500"
 
 [approval]
-behavior_ref = "dr2b:dd835eaaa119"
+behavior_ref = "dr2b:b80a991ee182"
 assurance_ref = "dr2a:09c0fe62c4d9"
 by = "Lukasz Radkiewicz"
-at = 2026-12-11T19:14:33Z
+at = 2026-12-15T08:37:59Z
