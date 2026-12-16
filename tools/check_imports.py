@@ -47,6 +47,7 @@ ALLOWED_RUNTIME_IMPORTS = {
         'collections.bitset',
         'memory',
         'storage.pages',
+        'sync.stdatomic',
     },
     'embedded.hal': {
         'embedded.board',
@@ -64,6 +65,7 @@ ALLOWED_RUNTIME_IMPORTS = {
         'base.realtime',
         'collections.queue',
         'collections.slots',
+        'math.bits',
         'memory',
         'sync',
         'sync.stdatomic',

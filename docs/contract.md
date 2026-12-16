@@ -11,7 +11,8 @@ API but never override approved contracts in `.drift/contracts/embedded-*.toml`.
 - **Typed profile:** [`.drift/profiles/embedded-api@1.toml`](../.drift/profiles/embedded-api@1.toml).
 - **Vendored V bridge:** `tools/drift/bridges/drift_v/` verified by
   `make bridge-provenance` (`PROVENANCE.sha256`).
-- **Scope:** 8 contracts / 68 cases (8 cases per module, 12 cases for `embedded.drivers`), each bound to its
+- **Scope:** 8 contracts / 76 cases (8 cases per module; 12 cases each for
+  `embedded.drivers`, `embedded.rtos`, and `embedded.flash`), each bound to its
   production code via `[bind].code` (verified by `make drift-sweep`) and tested
   under `-W -gc none` with assertion-mutant verification (`make drift-gate`).
 
@@ -26,7 +27,7 @@ API but never override approved contracts in `.drift/contracts/embedded-*.toml`.
 - Local `make drift-gate` does not replace owner-controlled protected CI or
   signed release acceptance (see [docs/governance.md](governance.md)).
 
-## 3. Contract & Scenario Registry (8 Contracts / 68 Cases)
+## 3. Contract & Scenario Registry (8 Contracts / 76 Cases)
 
 Every case below binds concrete setup (`when.*`) and named output slot semantics
 (`then.*`) so owner contract review does not depend on interpreting opaque
@@ -86,7 +87,7 @@ integers.
 - `median-filter-reading-sliding-window-and-quality-policy`: verifies warmup `80416` (`int_secondary`), atomic `.require_all_good` rejection `80411` (`int_tertiary`, `bool_output=true`), and `MedianFilter5` `.propagate_worst_quality` median (`int_output=2000`) propagating `"saturated|stale|degraded_expired_calibration"` (`bool_secondary=true`, never `.good`).
 - `median-filter-reading-rejects-unit-and-provenance-mismatch-atomically`: rejects Kelvin offset mismatch (`int_output=80407`), peripheral mismatch (`int_secondary=80415`), calibration version mismatch (`int_tertiary=80415`), and Pascal dimension mismatch (`80407` `invalid_input`), leaving prior median intact (`bool_output=true`, `text_output="preserved:2500"`).
 
-### `embedded-rtos.toml` (`embedded.rtos`, 8 cases)
+### `embedded-rtos.toml` (`embedded.rtos`, 12 cases)
 - `spsc-irq-ring-lockfree-fifo-full-and-closed-drain`: cap=2, pushes `[10, 20]`, 3rd push returns `.full`, `close()`, drains `[10, 20]` then returns `.closed` (`text_output="full|closed"`, `items=[10, 20]`).
 - `static-queue-drop-oldest-and-reject-new-split-counters`: cap=2, verifies `int_output=rejected_count=1` on `.reject_new` and `int_secondary=evicted_count=1` with `items=[20, 30]` on `.drop_oldest`.
 - `static-queue-closed-drains-fifo-then-errors`: cap=2, pushes `[1, 2]`, closes (new push fails `int_output=80503`), drains `items=[1, 2]`, next pop fails `80503` (`closed`).
@@ -95,6 +96,10 @@ integers.
 - `event-flag-wait-deadline-exceeded`: `wait` with expired manual-clock context fails `80507` (`timeout`).
 - `task-table-permanent-retire-and-stale-ref-rejected`: registers task, transitions to `"running"` (`text_output`), terminates (`int_output=active_count=0`), stale ref fails `80508` (`conflict`).
 - `rtos-zero-value-and-unset-fail-closed`: zero-value queue -> `80502`, `.unset` overflow policy -> `int_output=80501`.
+- `ready-queue-bitmap-priority-fifo-and-o1-remove`: verifies 4-word 256-class bitmap dispatch under `.lowest_value_first` after O(1) middle removal (`items=[1, 2, 4, 5]`) and `.highest_value_first` (`bool_output=true`), duplicate enqueue rejection (`int_output=80513`), and out-of-range priority rejection (`int_secondary=80514`).
+- `scheduler-preemptive-cooperative-and-yield-fifo-rotation`: verifies `.cooperative` holds running task until `yield_current()` (`bool_output=true`) and `.preemptive` preempts with `SCHED_FIFO` head preservation while `yield_current()` rotates FIFO tail (`items=[3, 1, 2]`, `int_output=preemption_count=1`, `int_secondary=yield_count=1`, `bool_secondary=true`).
+- `scheduler-o1-remove-on-transition-and-stale-handle-rejected`: rejects direct `.running` transition (`int_output=80509`), unlinks `.ready -> .blocked` in O(1), rejects stale terminated handle (`80508` `conflict`) without affecting recycled slot (`bool_output=true`, `int_secondary=active_count=0`).
+- `scheduler-and-ready-queue-zero-value-and-unset-fail-closed`: zero-value `ReadyQueue` (`80502`), zero-value `Scheduler` (`int_output=80502`), `.unset` `PriorityOrder` (`int_secondary=80501`), `.unset` `PreemptionPolicy` (`int_tertiary=80501`).
 
 ### `embedded-watchdog.toml` (`embedded.watchdog`, 8 cases)
 - `unknown-before-first-kick-then-healthy`: started -> `.unknown` (`bool_output=is_safety_supervisor=false`), first kick -> `.healthy` (`int_output=seq=1`, `text_output="unknown->healthy"`).
@@ -106,7 +111,7 @@ integers.
 - `history-ring-bounded-and-drainable`: cap=3, drains `int_output=3` events leaving `int_secondary=0`.
 - `watchdog-zero-value-and-unset-fail-closed`: zero-value watchdog -> `80602`, `.unset` policy -> `int_output=80601`.
 
-### `embedded-flash.toml` (`embedded.flash`, 8 cases)
+### `embedded-flash.toml` (`embedded.flash`, 12 cases)
 - `strict-erased-only-and-aligned-write-enforced`: programming dirty page fails `80709` (`conflict`) preserving entire page (`bool_output=true`); misaligned `program_aligned` fails `int_output=80708`.
 - `nor-bit-clear-allows-one-to-zero-rejects-zero-to-one-at-last-byte`: `0xFF -> 0xF0` succeeds (`bool_output=true`, `int_output=240`), attempting `0xF0 -> 0xF1` in the **last** page byte fails `80709` leaving the entire page intact (`bool_secondary=true`).
 - `overlapping-partitions-rejected`: overlapping sector ranges fail `80705` (`conflict`).
@@ -115,3 +120,7 @@ integers.
 - `crc32c-raw-bitflip-detected-and-read-into-atomic`: raw bitflip causes `read_into` to fail `80711` (`corrupt`) without mutating caller `dst` (`bool_output=true`).
 - `torn-write-fault-verifies-prefix-suffix-and-corrupt-read`: `torn_bytes=16` on 64B page returns `80712` (`unavailable`); `raw_page_bytes_into` verifies `int_secondary=16` modified prefix bytes AND `int_tertiary=48` untouched `0xFF` suffix bytes (`bool_secondary=true`), `read_page` fails `int_output=80711`, `bool_output=atomic_write_guaranteed=false`.
 - `flash-closed-zero-value-and-unset-fail-closed`: closed flash -> `80703`, zero-value -> `int_output=80702`, `.unset` `WearLimitPolicy` -> `int_secondary=80701`.
+- `flash-log-wear-leveled-rotation-skew-and-partition-isolation`: 20 rotations across 4 sectors yields `int_output=skew=0`, `int_secondary=log_erases=20`, isolated from sibling partition (`int_tertiary=3`), with exact surviving record parity (`bool_output=true`, `items=[81, 96]`).
+- `flash-log-torn-write-and-bitflip-recovery-preserves-committed-records`: `torn_bytes=20` returns `80712` (`unavailable`), `recover()` preserves records 1..2 (`int_tertiary=2`, `bool_output=true`), bitflip on record 2 causes `read_by_seq_into` to fail `int_output=80711` without mutating `dst` (`bool_secondary=true`), and subsequent `recover()` preserves record 1 (`int_secondary=1`).
+- `flash-log-min-two-sectors-preserves-latest-and-sync-uncertain`: `S=2, P=1` discloses `is_sync_uncertain()` on `io_sync_error` (`bool_output=true`), preserves `seq=2` in sector 1 across torn wrap on sector 0 (`int_output=write_sector=0`, `int_secondary=latest_seq=2`), and retry commits `int_tertiary=3` (`bool_secondary=true`).
+- `flash-log-config-bounds-and-zero-value-fail-closed`: zero-value `FlashLog` (`int_output=80702`), `.unset` `LogSyncPolicy` (`int_secondary=80701`), single-sector partition (`bool_output=true`), `.read_only` partition (`int_tertiary=80707`), and oversized payload (`80714` `invalid_input`).

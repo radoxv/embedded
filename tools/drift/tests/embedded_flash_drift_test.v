@@ -38,6 +38,10 @@ fn run_flash_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut int_ter := i64(0)
 	mut bool_out := false
 	mut bool_sec := false
+	mut items_out := []json2.Any{cap: 4}
+	defer {
+		unsafe { items_out.free() }
+	}
 
 	match op {
 		'flash_strict_erased' {
@@ -424,6 +428,340 @@ fn run_flash_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'flash_log_wear_leveling' {
+			rots := int(ctx.when_int(case_id, 'int_limit')!)
+			parts := [
+				flash.PartitionSpec{
+					id:           1
+					name:         'other'
+					start_sector: 0
+					sector_count: 2
+					access:       .read_write
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+				flash.PartitionSpec{
+					id:           2
+					name:         'log'
+					start_sector: 2
+					sector_count: 4
+					access:       .read_write
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+			]
+			defer {
+				unsafe { parts.free() }
+			}
+			cfg := flash.FlashConfig{
+				geometry:          flash.FlashGeometry{
+					page_size:        64
+					sector_size:      256
+					sector_count:     6
+					write_align:      4
+					erased_byte:      0xff
+					max_erase_cycles: 100
+				}
+				program_policy:    .strict_erased_only
+				durability:        pages.DurabilityMode.memory_only
+				wear_source:       .measured_exact
+				wear_limit_policy: .fail_on_worn_out
+			}
+			mut dev := flash.new_flash_memory(cfg, parts)!
+			defer {
+				dev.destroy()
+			}
+			dev.erase_sector(1, 0)!
+			dev.erase_sector(1, 0)!
+			dev.erase_sector(1, 1)!
+			mut fl := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 2
+				sync_policy:  .no_sync
+			})!
+			defer {
+				fl.destroy()
+			}
+			mut pay := fill_bytes(16, 0)
+			mut dst := fill_bytes(36, 0)
+			defer {
+				unsafe { pay.free() }
+				unsafe { dst.free() }
+			}
+			total_writes := 16 + rots * 4
+			for i in 0 .. total_writes {
+				pay[0] = u8((i + 1) & 0xff)
+				_ = fl.append(mut dev, pay)!
+			}
+			ws_log := fl.wear_stats(&dev)!
+			ws_other := dev.partition_wear_stats(1)!
+			int_out = i64(ws_log.max_sector_erases - ws_log.min_sector_erases)
+			int_sec = i64(ws_log.total_erases)
+			int_ter = i64(ws_other.total_erases)
+			mut rec := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 2
+				sync_policy:  .no_sync
+			})!
+			defer {
+				rec.destroy()
+			}
+			mut all_match := rec.len() == 16
+			for idx in 0 .. rec.len() {
+				inf := rec.read_at_into(&dev, idx, mut dst)!
+				exp_seq := u64(total_writes - 16 + idx + 1)
+				if inf.seq != exp_seq || dst[0] != u8(exp_seq & 0xff) {
+					all_match = false
+					break
+				}
+			}
+			bool_out = all_match
+			items_out << json2.Any(i64(rec.oldest_seq()))
+			items_out << json2.Any(i64(rec.latest_seq()))
+		}
+		'flash_log_torn_and_bitflip_recovery' {
+			torn_b := int(ctx.when_int(case_id, 'int_arg')!)
+			parts := [
+				flash.PartitionSpec{
+					id:           1
+					name:         'log'
+					start_sector: 0
+					sector_count: 2
+					access:       .read_write
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+			]
+			defer {
+				unsafe { parts.free() }
+			}
+			mut dev := flash.new_flash_memory(make_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+				20), parts)!
+			defer {
+				dev.destroy()
+			}
+			mut fl := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 1
+				sync_policy:  .no_sync
+			})!
+			defer {
+				fl.destroy()
+			}
+			p1 := fill_bytes(16, 0x11)
+			p2 := fill_bytes(16, 0x22)
+			p3 := fill_bytes(16, 0x33)
+			mut dst := fill_bytes(36, 0xaa)
+			defer {
+				unsafe { p1.free() }
+				unsafe { p2.free() }
+				unsafe { p3.free() }
+				unsafe { dst.free() }
+			}
+			_ = fl.append(mut dev, p1)!
+			_ = fl.append(mut dev, p2)!
+			dev.set_fault(pages.FaultSpec{
+				kind:       .torn_write
+				lifetime:   .one_shot
+				after_ops:  1
+				torn_bytes: torn_b
+			})!
+			if _ := fl.append(mut dev, p3) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			rep1 := fl.recover(&dev)!
+			int_ter = i64(rep1.latest_seq)
+			bool_out = rep1.valid_records == 2 && rep1.corrupt_pages == 1
+			// Corrupt page 1 (seq 2) via raw bitflip -> read rejects without mutating dst
+			dev.inject_raw_bitflip(64 + 12, 0x01)!
+			if _ := fl.read_by_seq_into(&dev, 2, mut dst) {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			mut intact := true
+			for b in dst {
+				if b != 0xaa {
+					intact = false
+					break
+				}
+			}
+			bool_sec = intact
+			rep2 := fl.recover(&dev)!
+			int_sec = i64(rep2.latest_seq)
+		}
+		'flash_log_min_sector_and_sync' {
+			parts := [
+				flash.PartitionSpec{
+					id:           1
+					name:         'tiny'
+					start_sector: 0
+					sector_count: 2
+					access:       .read_write
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+			]
+			defer {
+				unsafe { parts.free() }
+			}
+			cfg := flash.FlashConfig{
+				geometry:          flash.FlashGeometry{
+					page_size:        64
+					sector_size:      64
+					sector_count:     2
+					write_align:      4
+					erased_byte:      0xff
+					max_erase_cycles: 50
+				}
+				program_policy:    .strict_erased_only
+				durability:        pages.DurabilityMode.memory_only
+				wear_source:       .measured_exact
+				wear_limit_policy: .fail_on_worn_out
+			}
+			mut dev := flash.new_flash_memory(cfg, parts)!
+			defer {
+				dev.destroy()
+			}
+			mut fl := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 1
+				sync_policy:  .sync_on_append
+			})!
+			defer {
+				fl.destroy()
+			}
+			p1 := fill_bytes(8, 0x11)
+			p2 := fill_bytes(8, 0x22)
+			p3 := fill_bytes(8, 0x33)
+			mut dst := fill_bytes(36, 0)
+			defer {
+				unsafe { p1.free() }
+				unsafe { p2.free() }
+				unsafe { p3.free() }
+				unsafe { dst.free() }
+			}
+			dev.set_fault(pages.FaultSpec{
+				kind:      .io_sync_error
+				lifetime:  .one_shot
+				after_ops: 1
+			})!
+			if _ := fl.append(mut dev, p1) {
+			} else {
+				errors.destroy_error(err)
+			}
+			was_uncertain := fl.is_sync_uncertain()
+			fl.sync(mut dev)!
+			bool_out = was_uncertain && !fl.is_sync_uncertain()
+			_ = fl.append(mut dev, p2)!
+			dev.set_fault(pages.FaultSpec{
+				kind:       .torn_write
+				lifetime:   .one_shot
+				after_ops:  1
+				torn_bytes: 16
+			})!
+			if _ := fl.append(mut dev, p3) {
+			} else {
+				errors.destroy_error(err)
+			}
+			rep := fl.recover(&dev)!
+			int_out = i64(rep.write_sector)
+			int_sec = i64(rep.latest_seq)
+			s3 := fl.append(mut dev, p3)!
+			int_ter = i64(s3)
+			i2 := fl.read_by_seq_into(&dev, 2, mut dst)!
+			b2 := dst[0]
+			i3 := fl.read_latest_into(&dev, mut dst)!
+			bool_sec = i2.seq == 2 && b2 == 0x22 && i3.seq == 3 && dst[0] == 0x33
+		}
+		'flash_log_fail_closed' {
+			parts := [
+				flash.PartitionSpec{
+					id:           1
+					name:         'rw'
+					start_sector: 0
+					sector_count: 2
+					access:       .read_write
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+				flash.PartitionSpec{
+					id:           2
+					name:         'one'
+					start_sector: 2
+					sector_count: 1
+					access:       .read_write
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+				flash.PartitionSpec{
+					id:           3
+					name:         'ro'
+					start_sector: 3
+					sector_count: 1
+					access:       .read_only
+					checksum:     codec.ChecksumPolicy.crc32c
+				},
+			]
+			defer {
+				unsafe { parts.free() }
+			}
+			mut dev := flash.new_flash_memory(make_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+				10), parts)!
+			defer {
+				dev.destroy()
+			}
+			mut zl := flash.FlashLog{}
+			defer {
+				zl.destroy()
+			}
+			small := fill_bytes(4, 0x01)
+			too_big := fill_bytes(37, 0x02)
+			defer {
+				unsafe { small.free() }
+				unsafe { too_big.free() }
+			}
+			if _ := zl.append(mut dev, small) {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if mut l := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 1
+				sync_policy:  .unset
+			}) {
+				l.destroy()
+			} else {
+				int_sec = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if mut l := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 2
+				sync_policy:  .no_sync
+			}) {
+				l.destroy()
+			} else {
+				bool_out = errors.code_of(err) == flash.err_invalid_config
+				errors.destroy_error(err)
+			}
+			if mut l := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 3
+				sync_policy:  .no_sync
+			}) {
+				l.destroy()
+			} else {
+				int_ter = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			mut fl := flash.open_flash_log(&dev, flash.FlashLogConfig{
+				partition_id: 1
+				sync_policy:  .no_sync
+			})!
+			defer {
+				fl.destroy()
+			}
+			if _ := fl.append(mut dev, too_big) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -438,6 +776,7 @@ fn run_flash_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	obs_map['int_tertiary'] = json2.Any(int_ter)
 	obs_map['bool_output'] = json2.Any(bool_out)
 	obs_map['bool_secondary'] = json2.Any(bool_sec)
+	obs_map['items'] = json2.Any(items_out)
 	obs := json2.Any(obs_map).json_str()
 	defer {
 		unsafe {
@@ -464,6 +803,10 @@ fn test_embedded_flash_contract() ! {
 		'crc32c-raw-bitflip-detected-and-read-into-atomic',
 		'torn-write-fault-verifies-prefix-suffix-and-corrupt-read',
 		'flash-closed-zero-value-and-unset-fail-closed',
+		'flash-log-wear-leveled-rotation-skew-and-partition-isolation',
+		'flash-log-torn-write-and-bitflip-recovery-preserves-committed-records',
+		'flash-log-min-two-sectors-preserves-latest-and-sync-uncertain',
+		'flash-log-config-bounds-and-zero-value-fail-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'embedded-flash'

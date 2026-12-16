@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "embedded-flash"
-intent = "Verify NOR flash erase-before-program enforcement under strict_erased_only and nor_bit_clear_only, non-overlapping partition validation, read_only and append_only permissions, monotonic wear tracking and fail_on_worn_out atomicity, CRC32C bit-flip corruption detection, injected torn_write non-atomic failure disclosure, and closed/zero-value/unset fail-closed behaviour."
+intent = "Verify NOR flash erase-before-program enforcement under strict_erased_only and nor_bit_clear_only, non-overlapping partition validation, read_only and append_only permissions, monotonic wear tracking and fail_on_worn_out atomicity, CRC32C bit-flip corruption detection, injected torn_write non-atomic failure disclosure, wear-leveled circular FlashLog rotation/recovery/partition wear isolation, and closed/zero-value/unset fail-closed behaviour."
 
 [use]
 profile = "embedded-api@1"
@@ -96,6 +96,57 @@ then.error_code = "80703"
 then.category = "closed"
 then.int_output = 80702
 then.int_secondary = 80701
+
+[cases.flash-log-wear-leveled-rotation-skew-and-partition-isolation]
+at = ["unit"]
+writes = []
+when.operation = "flash_log_wear_leveling"
+when.int_limit = 20
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.int_secondary = 20
+then.int_tertiary = 3
+then.bool_output = true
+then.items = [81, 96]
+
+[cases.flash-log-torn-write-and-bitflip-recovery-preserves-committed-records]
+at = ["unit"]
+writes = []
+when.operation = "flash_log_torn_and_bitflip_recovery"
+when.int_arg = 20
+then.ok = false
+then.error_code = "80712"
+then.category = "unavailable"
+then.int_output = 80711
+then.int_secondary = 1
+then.int_tertiary = 2
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.flash-log-min-two-sectors-preserves-latest-and-sync-uncertain]
+at = ["unit"]
+writes = []
+when.operation = "flash_log_min_sector_and_sync"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.int_secondary = 2
+then.int_tertiary = 3
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.flash-log-config-bounds-and-zero-value-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "flash_log_fail_closed"
+then.ok = false
+then.error_code = "80714"
+then.category = "invalid_input"
+then.int_output = 80702
+then.int_secondary = 80701
+then.int_tertiary = 80707
+then.bool_output = true
 
 [approval]
 behavior_ref = "dr2b:d19d06afc267"

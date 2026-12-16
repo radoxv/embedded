@@ -278,6 +278,262 @@ fn run_rtos_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'rtos_ready_queue_bitmap_fifo' {
+			mut tt := rtos.new_task_table(rtos.TaskTableConfig{
+				max_tasks:       8
+				min_priority:    0
+				max_priority:    255
+				min_stack_bytes: 256
+				max_generation:  4
+			})!
+			defer {
+				tt.destroy()
+			}
+			r1 := tt.register(rtos.TaskSpec{
+				name:        'p0'
+				priority:    0
+				stack_bytes: 256
+			})!
+			r2 := tt.register(rtos.TaskSpec{
+				name:        'p70a'
+				priority:    70
+				stack_bytes: 256
+			})!
+			r3 := tt.register(rtos.TaskSpec{
+				name:        'p70b'
+				priority:    70
+				stack_bytes: 256
+			})!
+			r4 := tt.register(rtos.TaskSpec{
+				name:        'p70c'
+				priority:    70
+				stack_bytes: 256
+			})!
+			r5 := tt.register(rtos.TaskSpec{
+				name:        'p255'
+				priority:    255
+				stack_bytes: 256
+			})!
+			mut rq := rtos.new_ready_queue(rtos.ReadyQueueConfig{
+				max_tasks:      8
+				min_priority:   0
+				max_priority:   255
+				priority_order: .lowest_value_first
+			})!
+			defer {
+				rq.destroy()
+			}
+			rq.enqueue(r5)!
+			rq.enqueue(r2)!
+			rq.enqueue(r3)!
+			rq.enqueue(r4)!
+			rq.enqueue(r1)!
+			if _ := rq.enqueue(r3) {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			rem, rem_ok := rq.remove(r3)!
+			assert rem_ok && rem.task_id() == r3.task_id()
+			for _ in 0 .. 4 {
+				got, got_ok := rq.dequeue_next()!
+				assert got_ok
+				items_out << json2.Any(i64(got.task_id()))
+			}
+			mut rq_hi := rtos.new_ready_queue(rtos.ReadyQueueConfig{
+				max_tasks:      8
+				min_priority:   0
+				max_priority:   255
+				priority_order: .highest_value_first
+			})!
+			defer {
+				rq_hi.destroy()
+			}
+			rq_hi.enqueue(r1)!
+			rq_hi.enqueue(r5)!
+			top_hi, hi_ok := rq_hi.dequeue_next()!
+			bool_out = hi_ok && top_hi.task_id() == r5.task_id()
+			mut rq_narrow := rtos.new_ready_queue(rtos.ReadyQueueConfig{
+				max_tasks:      8
+				min_priority:   10
+				max_priority:   20
+				priority_order: .lowest_value_first
+			})!
+			defer {
+				rq_narrow.destroy()
+			}
+			if _ := rq_narrow.enqueue(r1) {
+			} else {
+				int_sec = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'rtos_scheduler_dispatch_policies' {
+			mut coop := rtos.new_scheduler(rtos.SchedulerConfig{
+				max_tasks:       4
+				min_priority:    0
+				max_priority:    63
+				min_stack_bytes: 256
+				max_generation:  4
+				priority_order:  .lowest_value_first
+				preemption:      .cooperative
+			})!
+			defer {
+				coop.destroy()
+			}
+			c_lo := coop.register(rtos.TaskSpec{
+				name:        'lo'
+				priority:    10
+				stack_bytes: 256
+			})!
+			d0, _ := coop.dispatch_next()!
+			assert d0.task_id() == c_lo.task_id()
+			c_hi := coop.register(rtos.TaskSpec{
+				name:        'hi'
+				priority:    1
+				stack_bytes: 256
+			})!
+			d_coop, _ := coop.dispatch_next()!
+			d_yield, _ := coop.yield_current()!
+			bool_out = d_coop.task_id() == c_lo.task_id() && d_yield.task_id() == c_hi.task_id()
+
+			mut pre := rtos.new_scheduler(rtos.SchedulerConfig{
+				max_tasks:       8
+				min_priority:    0
+				max_priority:    63
+				min_stack_bytes: 256
+				max_generation:  4
+				priority_order:  .lowest_value_first
+				preemption:      .preemptive
+			})!
+			defer {
+				pre.destroy()
+			}
+			pa := pre.register(rtos.TaskSpec{
+				name:        'a'
+				priority:    5
+				stack_bytes: 256
+			})!
+			pb := pre.register(rtos.TaskSpec{
+				name:        'b'
+				priority:    5
+				stack_bytes: 256
+			})!
+			_, _ := pre.dispatch_next()! // runs pa (id 1)
+			pu := pre.register(rtos.TaskSpec{
+				name:        'u'
+				priority:    1
+				stack_bytes: 256
+			})! // id 3
+			d_u, _ := pre.dispatch_next()!
+			items_out << json2.Any(i64(d_u.task_id()))
+			pre.terminate(pu)!
+			d_a, _ := pre.dispatch_next()!
+			items_out << json2.Any(i64(d_a.task_id()))
+			d_b, _ := pre.yield_current()!
+			items_out << json2.Any(i64(d_b.task_id()))
+			st := pre.stats()
+			int_out = i64(st.preemption_count)
+			int_sec = i64(st.yield_count)
+			bool_sec = d_u.task_id() == pu.task_id() && d_a.task_id() == pa.task_id()
+				&& d_b.task_id() == pb.task_id()
+		}
+		'rtos_scheduler_transition_retire' {
+			mut s := rtos.new_scheduler(rtos.SchedulerConfig{
+				max_tasks:       2
+				min_priority:    0
+				max_priority:    31
+				min_stack_bytes: 256
+				max_generation:  2
+				priority_order:  .lowest_value_first
+				preemption:      .preemptive
+			})!
+			defer {
+				s.destroy()
+			}
+			t1 := s.register(rtos.TaskSpec{
+				name:        't1'
+				priority:    2
+				stack_bytes: 256
+			})!
+			t2 := s.register(rtos.TaskSpec{
+				name:        't2'
+				priority:    4
+				stack_bytes: 256
+			})!
+			if _ := s.transition(t1, .running) {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			s.transition(t1, .blocked)!
+			d1, ok1 := s.dispatch_next()!
+			assert ok1 && d1.task_id() == t2.task_id()
+			s.terminate(t2)!
+			t3 := s.register(rtos.TaskSpec{
+				name:        't3'
+				priority:    3
+				stack_bytes: 256
+			})!
+			bool_out = !s.is_ready(t2) && s.is_ready(t3)
+			s.terminate(t3)!
+			s.terminate(t1)!
+			int_sec = i64(s.active_count())
+			if _ := s.transition(t2, .ready) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'rtos_scheduler_zero_unset' {
+			mut zrq := rtos.ReadyQueue{}
+			defer {
+				zrq.destroy()
+			}
+			if _, _ := zrq.dequeue_next() {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut zs := rtos.Scheduler{}
+			defer {
+				zs.destroy()
+			}
+			if _, _ := zs.dispatch_next() {
+			} else {
+				int_out = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if mut bad_rq := rtos.new_ready_queue(rtos.ReadyQueueConfig{
+				max_tasks:      4
+				min_priority:   0
+				max_priority:   15
+				priority_order: .unset
+			}) {
+				bad_rq.destroy()
+			} else {
+				int_sec = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+			if mut bad_s := rtos.new_scheduler(rtos.SchedulerConfig{
+				max_tasks:       4
+				min_priority:    0
+				max_priority:    15
+				min_stack_bytes: 256
+				max_generation:  4
+				priority_order:  .lowest_value_first
+				preemption:      .unset
+			}) {
+				bad_s.destroy()
+			} else {
+				int_ter = i64(errors.code_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -323,6 +579,10 @@ fn test_embedded_rtos_contract() ! {
 		'event-flag-wait-deadline-exceeded',
 		'task-table-permanent-retire-and-stale-ref-rejected',
 		'rtos-zero-value-and-unset-fail-closed',
+		'ready-queue-bitmap-priority-fifo-and-o1-remove',
+		'scheduler-preemptive-cooperative-and-yield-fifo-rotation',
+		'scheduler-o1-remove-on-transition-and-stale-handle-rejected',
+		'scheduler-and-ready-queue-zero-value-and-unset-fail-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'embedded-rtos'

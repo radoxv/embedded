@@ -3,16 +3,18 @@
 **Import:** `import embedded.flash` · **V6 surface:** `embedded.flash` · **Layer:** 0 · **Error codes:** `80700..80799`
 
 Non-volatile NOR flash geometry, erase-before-program enforcement, monotonic
-wear accounting (`WearStats`), non-overlapping permission-checked `Partition`
-table, CRC32C verification (`storage.pages.crc32c`), and deterministic fault
-injection (`storage.pages.FaultSpec`). Explicitly declares non-atomic writes
-(`atomic_write_guaranteed == false`).
+wear accounting (`WearStats`, per-partition `partition_wear_stats`),
+non-overlapping permission-checked `Partition` table, CRC32C verification
+(`storage.pages.crc32c` -> `kernels.bits.crc32c`), deterministic fault
+injection (`storage.pages.FaultSpec`), and wear-leveled circular append-only
+`FlashLog` with crash-safe torn-write recovery. Explicitly declares non-atomic
+raw NOR writes (`atomic_write_guaranteed == false`).
 
 ## Runtime Dependencies
 
 - Internal: none (Layer 0)
 - External: `base.errors`, `codec`, `collections.bitset`, `memory`,
-  `storage.pages`
+  `storage.pages`, `sync.stdatomic`
 
 ## Error Codes (`80700..80799`)
 
@@ -30,7 +32,11 @@ injection (`storage.pages.FaultSpec`). Explicitly declares non-atomic writes
 | `err_worn_out` | `80710` | `limit_exceeded` | Sector erase count reached `max_erase_cycles` with `fail_on_worn_out: true` |
 | `err_corrupt_page` | `80711` | `corrupt` | CRC32C verification mismatch (bit flip or torn write) |
 | `err_io_failed` | `80712` | `unavailable` | Injected hardware read/write/sync/torn-write fault |
-| `err_overflow` | `80713` | `invalid_input` | Checked geometry or address overflow |
+| `err_overflow` | `80713` | `invalid_input` | Checked geometry, address, or log sequence number overflow |
+| `err_record_too_large` | `80714` | `invalid_input` | `FlashLog` payload exceeds `max_payload_bytes()` (`page_size - 28`) |
+| `err_record_not_found` | `80715` | `not_found` | Requested `FlashLog` logical index or sequence number not present in live log |
+| `err_log_empty` | `80716` | `not_found` | `FlashLog.read_latest_into` invoked on empty log |
+| `err_device_mismatch` | `80717` | `conflict` | Supplied `FlashDevice` geometry or partition layout does not match `FlashLog` |
 
 ## Public API
 
@@ -54,10 +60,30 @@ injection (`storage.pages.FaultSpec`). Explicitly declares non-atomic writes
   `program_aligned(part_id, rel_offset u64, data []u8) !`,
   `erase_sector(part_id, rel_sector) !`,
   `page_crc32c(part_id, rel_page) !u32`,
-  `wear_stats() WearStats`, `sector_erases(abs_sector) !u64`,
+  `wear_stats() WearStats`, `partition_wear_stats(part_id u32) !WearStats`,
+  `sector_erases(abs_sector) !u64`,
   `inject_raw_bitflip(abs_byte_offset u64, xor_mask u8) !`,
   `set_fault(spec pages.FaultSpec) !`, `clear_fault()`, `sync() !`,
   `is_valid()`, `is_closed()`, `close() !`, `destroy()`
+- `pub enum LogSyncPolicy { unset, no_sync, sync_on_append, sync_on_sector_rotate }`
+- `FlashLogConfig{ partition_id u32, sync_policy LogSyncPolicy }`
+- `LogRecordInfo{ seq u64, payload_len int, rel_sector u32, rel_page u32, crc32c u32 }`
+- `RecoveryReport{ valid_records int, corrupt_pages u32, erased_pages u32, oldest_seq u64, latest_seq u64, write_sector u32, write_page u32, sector_needs_erase bool }`
+- `FlashLog` (wear-leveled circular append-only record log over a `read_write`
+  partition with `sector_count >= 2`, `page_size >= 32`, `erased_byte == 0xff`;
+  zero heap allocations post-init on `append`, `read_*_into`, and `recover`;
+  single owner):
+  `open_flash_log(dev &FlashDevice, cfg FlashLogConfig) !FlashLog`,
+  `append(mut dev FlashDevice, payload []u8) !u64`,
+  `recover(dev &FlashDevice) !RecoveryReport`,
+  `sync(mut dev FlashDevice) !`,
+  `read_at_into(dev &FlashDevice, logical_index int, mut dst []u8) !LogRecordInfo`,
+  `read_latest_into(dev &FlashDevice, mut dst []u8) !LogRecordInfo`,
+  `read_by_seq_into(dev &FlashDevice, seq u64, mut dst []u8) !LogRecordInfo`,
+  `wear_stats(dev &FlashDevice) !WearStats`, `max_payload_bytes() int`,
+  `capacity_records() int`, `len() int`, `oldest_seq() u64`,
+  `latest_seq() u64`, `rotation_count() u64`, `is_sync_uncertain() bool`,
+  `is_valid() bool`, `destroy()`
 
 ## Invariants & Boundaries
 
@@ -81,3 +107,27 @@ injection (`storage.pages.FaultSpec`). Explicitly declares non-atomic writes
   Under `.torn_write`, `program_page` writes `[0..torn_bytes)`, leaves
   `[torn_bytes..page_size)` untouched, invalidates the page CRC entry, and
   returns `err_io_failed` (observable via `raw_page_bytes_into` vs `read_page`).
+- **Circular `FlashLog` framing & crash-safe recovery:** each record occupies
+  one flash page with a 28-byte fixed in-band envelope (`magic`, `version`,
+  monotonic `seq >= 1`, `payload_len`, zero padding, RFC 3720 CRC32C via
+  `storage.pages.crc32c` / `kernels.bits.crc32c` bound to `partition_id`, and
+  4-byte `commit_magic` ending in `0x43 != 0xff` at byte `page_size - 1`).
+  Because each record lives on its own page and reads use zero-alloc
+  `raw_page_bytes_into`, a `torn_write` on page `k` at any prefix
+  `0..page_size - 1` (under `FlashDevice`'s prefix-tear simulator model) never
+  invalidates previously committed records in pages `0..k - 1`; if a fault
+  with `torn_bytes >= page_size` commits a complete CRC-valid frame before
+  returning `err_io_failed`, `FlashLog` reconciles the committed record,
+  advances `next_seq` (avoiding duplicate sequences on retry), and sets
+  `is_sync_uncertain() == true`. Target pages are verified clean-erased before
+  programming (even under `.nor_bit_clear_only`), cached latest records are
+  verified intact before destructive sector erase, `FlashLog` binds to its
+  originating `FlashDevice` instance ID, and `recover()` builds into shadow
+  buffers so failed recovery leaves live state untouched. Circular sector
+  rotation across `>= 2` sectors never erases the sector containing
+  `latest_seq`, achieving `max_sector_erases - min_sector_erases <= 1` across
+  uniform rotations on equal-start partitions. `.sync_on_sector_rotate` syncs
+  on every sector completion and erase rotation (persisting pending sync across
+  program failures), and `is_sync_uncertain()` remains `true` until cleared by
+  a successful `sync()` or policy-driven sync. Real-hardware sub-byte bit-level
+  flash tears outside `FlashDevice`'s prefix-tear simulator are not modelled.

@@ -21,7 +21,7 @@ provided through upstream interfaces; missing evidence is a blocker, not a
 waiver.
 
 Contract approval status for `.drift/config.toml` and all 8 contracts in
-`.drift/contracts/embedded-*.toml` (68 cases) is tracked via
+`.drift/contracts/embedded-*.toml` (76 cases) is tracked via
 `drift status .drift`. Never self-approve on the owner's behalf; run
 `make drift-gate` locally only after owner review and explicit approval, and
 verify `make bridge-provenance` before claiming gate validity. Protected

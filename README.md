@@ -107,15 +107,15 @@ flash fault injection, verified leak-free with `make lsan`).
 | [StaticMem](docs/modules/staticmem.md) | `import embedded.staticmem` | Fixed-capacity `StaticBuffer`, zero-alloc `BorrowedBuffer`, `FixedPool[T]`, `MemoryRegion` |
 | [HAL](docs/modules/hal.md) | `import embedded.hal` | Exclusive `Pin` claims, serialized `Bus`, `Peripheral`, timestamped `Sample` |
 | [Drivers](docs/modules/drivers.md) | `import embedded.drivers` | Temporally bounded `Calibration` (`kernels.units`), `DeviceInfo`, `Reading`, `Driver`, and zero-alloc fixed comparison-network median filters (`N = 3, 5, 7, 9`) |
-| [RTOS](docs/modules/rtos.md) | `import embedded.rtos` | ISR-context guards, `SpscIrqRing[T]`, `StaticQueue[T]`, atomic `EventFlag`, `TaskTable` |
+| [RTOS](docs/modules/rtos.md) | `import embedded.rtos` | ISR-context guards, `SpscIrqRing[T]`, `StaticQueue[T]`, atomic `EventFlag`, `TaskTable`, O(1) priority-bitmap `ReadyQueue`, deterministic `Scheduler` |
 | [Watchdog](docs/modules/watchdog.md) | `import embedded.watchdog` | Monotonic `Heartbeat`, windowed/timeout `Watchdog`, `Health`, `ResetReason` history |
-| [Flash](docs/modules/flash.md) | `import embedded.flash` | NOR `FlashGeometry`, erase-before-program `FlashDevice`, `WearStats`, `PartitionSpec`/`PartitionView`, fault injection |
+| [Flash](docs/modules/flash.md) | `import embedded.flash` | NOR `FlashGeometry`, erase-before-program `FlashDevice`, `WearStats`/`partition_wear_stats`, `PartitionSpec`/`PartitionView`, wear-leveled circular `FlashLog`, fault injection |
 
 ## Scope & Limits
 
 - **Not hard real-time or WCET-certified:** deadline checks compare monotonic timestamps without proving worst-case execution time (`Device.is_hard_realtime_certified()` is always `false`).
 - **Software watchdog, not a hardware safety supervisor:** `watchdog.Health.is_safety_supervisor` is always `false`.
-- **No atomic NOR flash writes or wear-leveling:** `FlashDevice` tracks wear and models torn power-loss writes (`atomic_write_guaranteed == false`); use A/B slots or journaled commits for power-loss atomicity.
+- **No atomic raw NOR flash writes:** `FlashDevice` tracks wear and models torn power-loss writes (`atomic_write_guaranteed == false`); `FlashLog` layers in-band per-record CRC32C, torn-write tail recovery, and circular sector wear leveling over `>= 2` sectors without claiming hardware power-loss atomicity on individual page programs.
 - **Target MCU zero-heap claims:** `StaticBuffer` allocates once at construction and `BorrowedBuffer` uses caller storage; strict zero-heap guarantees on MCU hardware require binary/FFI verification. `SpscIrqRing[T]` is lock-free only for 1 producer / 1 consumer on 64-bit-atomic targets; `StaticQueue[T]` is mutex-backed for task threads.
 
 ## Documentation
@@ -128,7 +128,7 @@ flash fault injection, verified leak-free with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 68
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 76
 cases, owner-governed under DRIFT). Install dependencies in `~/.vmodules` or as sibling
 checkouts.
 

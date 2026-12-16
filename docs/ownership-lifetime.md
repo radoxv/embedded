@@ -27,9 +27,12 @@ leaves the struct in its zero (uninitialized, fail-closed) state. Do not call
 | `StaticQueue[T]` | `embedded.rtos` | `collections.queue.Ring[T]`, `&sync.Mutex` | `close()`, `destroy()` |
 | `EventFlag` | `embedded.rtos` | Heap-allocated atomic state (`&EventFlagState`) | `close()`, `destroy()` |
 | `TaskTable` | `embedded.rtos` | `collections.slots.SlotMap[TaskRecord]` + owned task names | `destroy()` |
+| `ReadyQueue` | `embedded.rtos` | Fixed-capacity priority class and intrusive node slices (0 alloc post-init) | `destroy()` |
+| `Scheduler` | `embedded.rtos` | Owned `TaskTable` + `ReadyQueue` (0 alloc on hot dispatch/transition paths) | `destroy()` |
 | `Watchdog` | `embedded.watchdog` | `collections.queue.Ring[WatchdogEvent]` | `destroy()` |
 | `FlashDevice` | `embedded.flash` | Backing byte buffer, partition table, erase counters, `bitset.BitSet`, page CRC table | `close()`, `destroy()` |
 | `FlashPage` | `embedded.flash` | Cloned `data []u8` page buffer | `destroy()` |
+| `FlashLog` | `embedded.flash` | Pre-allocated page scratch, live-record ring index, and recovery counters (0 alloc post-init) | `destroy()` |
 
 ### Non-Owning Views & Value Types (Zero Heap Ownership)
 
@@ -39,8 +42,9 @@ box standard `base.errors` literals on rejection):
 - Pure value structs: `Capability`, `MemoryRegion`, `Pin`, `Sample`,
   `Calibration`, `Reading`, `ScalarMedianFilter`, `IntMedianFilter`,
   `MedianFilter3`, `MedianFilter5`, `MedianFilter7`, `MedianFilter9`,
-  `InterruptEvent`, `TaskRef`, `Heartbeat`, `Health`, `WatchdogEvent`,
-  `FlashGeometry`, `WearStats`, `FlashInfo`, `BoundedReadReport`.
+  `InterruptEvent`, `TaskRef`, `SchedulerStats`, `Heartbeat`, `Health`,
+  `WatchdogEvent`, `FlashGeometry`, `WearStats`, `FlashInfo`, `LogRecordInfo`,
+  `RecoveryReport`, `BoundedReadReport`.
 - Non-owning views (valid strictly while the parent owning object remains
   alive and unmutated): `board.PinView`, `board.PeripheralView`,
   `flash.PartitionView`, `staticmem.BorrowedBuffer` (borrows caller-owned
@@ -68,7 +72,8 @@ construction.
 
 - **Single-owner (not thread-safe, externally synchronize if shared):**
   `Board`, `StaticBuffer`, `BorrowedBuffer`, `FixedPool[T]`, `Peripheral`,
-  `Driver`, `TaskTable`, `Watchdog`, `FlashDevice`, `Device`, `FixedBuffer`.
+  `Driver`, `TaskTable`, `ReadyQueue`, `Scheduler`, `Watchdog`, `FlashDevice`,
+  `FlashLog`, `Device`, `FixedBuffer`.
 - **Non-owning payload restriction on generic containers:** `FixedPool[T]`,
   `StaticQueue[T]`, and `SpscIrqRing[T]` treat `T` as a trivially copyable,
   non-owning value type (just like `memory.Pool[T]` and
