@@ -32,7 +32,7 @@ raw NOR writes (`atomic_write_guaranteed == false`).
 | `err_worn_out` | `80710` | `limit_exceeded` | Sector erase count reached `max_erase_cycles` with `fail_on_worn_out: true` |
 | `err_corrupt_page` | `80711` | `corrupt` | CRC32C verification mismatch (bit flip or torn write) |
 | `err_io_failed` | `80712` | `unavailable` | Injected hardware read/write/sync/torn-write fault |
-| `err_overflow` | `80713` | `invalid_input` | Checked geometry, address, or log sequence number overflow |
+| `err_overflow` | `80713` | `invalid_input` | Checked geometry, address, wear counter, or log sequence number overflow |
 | `err_record_too_large` | `80714` | `invalid_input` | `FlashLog` payload exceeds `max_payload_bytes()` (`page_size - 28`) |
 | `err_record_not_found` | `80715` | `not_found` | Requested `FlashLog` logical index or sequence number not present in live log |
 | `err_log_empty` | `80716` | `not_found` | `FlashLog.read_latest_into` invoked on empty log |

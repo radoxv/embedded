@@ -4,6 +4,35 @@ All notable changes to `radoxv/embedded` are documented in this file.
 
 ## [Unreleased]
 
+- **`embedded.hal`:** tighten fail-closed capability and transfer validation:
+  enforce canonical board capability gating in `Hal.claim_pin`
+  (`err_unsupported_capability` when the board capability for the requested
+  `PinFunction` is `.unknown` or `.unsupported`), cap `max_transfer_bytes` at
+  `max_int - 64` in `new_bus`, widen `res.tx_bytes`/`res.rx_bytes` to `u64`
+  before addition and saturate `tx_count`/`bytes_moved` at `max_u64` in
+  `Bus.transfer`, validate closed bus / non-zero UART address / context state /
+  `TransferProgress` headroom in `Bus.copy_to_bus` before consuming bytes from
+  `reader` (including on empty/EOF readers), clarify `release_peripheral`
+  adapter teardown order, and harden concurrent HAL worker tests with exact
+  attempt conservation (`wins + busy == 100`, `unexpected == 0`) and guaranteed
+  worker joins.
+- **`embedded.watchdog`:** guard `Watchdog.kick` against `u64` heartbeat sequence
+  wraparound at `max_u64` (atomic `err_overflow` without mutating deadline or
+  history) and tighten negative test assertions.
+- **`embedded.flash`:** guard `FlashDevice.erase_sector` against `u64` wear-counter
+  wraparound under `WearLimitPolicy.warn_only` (atomic `err_overflow`), saturate
+  `total_erases` aggregation at `max_u64` in `wear_stats()` / `partition_wear_stats()`,
+  preserve `pending_rotate_sync` when a dirty final-page tear advances across a
+  sector boundary under `.sync_on_sector_rotate`, select the least-worn partial
+  sector during empty-log `FlashLog.recover()`, explicitly destroy any caught
+  `BitSet.test` errors under `-gc none`, and add `max_u64` sequence saturation,
+  dirty boundary sync, and wear-skew recovery tests.
+- **`embedded.rtos`:** fix `SpscIrqRing.len()` to use modular `u64` subtraction
+  across `2^64` counter rollover, add non-zero base priority bitmap word-boundary /
+  single-class `ReadyQueue`/`Scheduler` boundary tests, and add concurrent TSan
+  tests for `StaticQueue` `.drop_oldest` uniqueness/conservation and `EventFlag`
+  `.all_bits` CAS.
+
 ## 0.3.0
 
 - **`embedded.rtos` (`AD-68`):** add zero-allocation-after-init O(1)

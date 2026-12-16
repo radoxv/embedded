@@ -220,7 +220,9 @@ fn test_zero_value_and_destroyed_fail_closed() {
 		assert errors.code_of(err) == err_uninitialized
 		errors.destroy_error(err)
 	}
-	z.start(now, .power_on) or {
+	if _ := z.start(now, .power_on) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_uninitialized
 		errors.destroy_error(err)
 	}
@@ -236,11 +238,15 @@ fn test_zero_value_and_destroyed_fail_closed() {
 		assert errors.code_of(err) == err_uninitialized
 		errors.destroy_error(err)
 	}
-	z.record_reset(now, .power_on) or {
+	if _ := z.record_reset(now, .power_on) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_uninitialized
 		errors.destroy_error(err)
 	}
-	z.stop(now) or {
+	if _ := z.stop(now) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_uninitialized
 		errors.destroy_error(err)
 	}
@@ -297,7 +303,9 @@ fn test_state_transitions_and_boundaries() {
 	assert w.deadline_ns() == 2000
 
 	// Double start fails with err_already_started.
-	w.start(t0, .power_on) or {
+	if _ := w.start(t0, .power_on) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_already_started
 		errors.destroy_error(err)
 	}
@@ -556,13 +564,17 @@ fn test_clock_domain_regression_and_overflow() {
 
 	// System monotonic_local instant rejected by monotonic_manual watchdog.
 	sys_now := clock.monotonic_now()
-	w.start(sys_now, .power_on) or {
+	if _ := w.start(sys_now, .power_on) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_clock_domain_mismatch
 		errors.destroy_error(err)
 	}
 
 	// Invalid instant rejected.
-	w.start(clock.Instant{}, .power_on) or {
+	if _ := w.start(clock.Instant{}, .power_on) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_clock_domain_mismatch
 		errors.destroy_error(err)
 	}
@@ -638,7 +650,9 @@ fn test_clock_domain_regression_and_overflow() {
 	defer {
 		w_ovf.destroy()
 	}
-	w_ovf.start(t_ovf, .power_on) or {
+	if _ := w_ovf.start(t_ovf, .power_on) {
+		assert false
+	} else {
 		assert errors.code_of(err) == err_overflow
 		errors.destroy_error(err)
 	}
@@ -922,4 +936,78 @@ fn test_expiry_latches_before_invoking_callback() {
 		w.destroy()
 	}
 	run_reentrant_latch_check(mut mc, probe, mut w)
+}
+
+fn test_watchdog_kick_sequence_overflow_and_max_history_overflow_atomic() {
+	// max_history == max_int fails closed cleanly without panicking or allocating.
+	if mut w_big := new_watchdog(make_cfg(0, 1000, 800, 0, .timeout_only, .mark_expired,
+		.drop_oldest, max_int, unsafe { nil }, unsafe { nil }))
+	{
+		w_big.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	mut mc := make_manual_clock(1000)
+	defer {
+		mc.destroy()
+	}
+	mut w := new_watchdog(base_cfg()) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		w.destroy()
+	}
+	t0 := mc.monotonic_now() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	w.start(t0, .power_on) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	_ = w.kick(t0, 1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+
+	// Simulate sequence saturation at max_u64: next kick must fail atomically with err_overflow
+	// without wrapping w.seq to 0 or advancing deadline / mutating history.
+	w.seq = max_u64
+	dl_before := w.deadline_ns()
+	hist_before := w.history_len()
+	mc.advance(time.Duration(300)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	t1 := mc.monotonic_now() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := w.kick(t1, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_overflow
+		assert errors.category_of(err) == .invalid_input
+		errors.destroy_error(err)
+	}
+	assert w.seq == max_u64
+	assert w.deadline_ns() == dl_before
+	assert w.history_len() == hist_before
+	h := w.health(t1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert h.last_heartbeat_seq == max_u64
+	assert h.status == .healthy
 }

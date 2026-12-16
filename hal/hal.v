@@ -290,6 +290,18 @@ fn is_pin_mode_compatible(func board.PinFunction, mode PinMode) bool {
 	}
 }
 
+fn pin_function_capability(func board.PinFunction) board.CapabilityKind {
+	return match func {
+		.unset { .unset }
+		.gpio_in, .gpio_out { .gpio }
+		.i2c_sda, .i2c_scl { .i2c }
+		.spi_mosi, .spi_miso, .spi_sck, .spi_cs { .spi }
+		.uart_tx, .uart_rx { .uart }
+		.adc_in { .adc }
+		.pwm_out { .pwm }
+	}
+}
+
 fn map_ctx_error(err IError) IError {
 	code := errors.code_of(err)
 	errors.destroy_error(err)
@@ -417,6 +429,10 @@ pub fn (mut h Hal) claim_pin(pin_id u32, func board.PinFunction, mode PinMode) !
 		}
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid pin claim')
 	}
+	h.brd.require_capability(pin_function_capability(func)) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_unsupported_capability, .unsupported, 'unsupported board capability for pin function')
+	}
 	if !is_pin_mode_compatible(func, mode) {
 		return errors.new_literal(err_invalid_mode, .unsupported, 'incompatible pin mode')
 	}
@@ -538,7 +554,8 @@ pub fn (mut h Hal) claim_peripheral(periph_id u32, expected_kind board.Periphera
 }
 
 // release_peripheral releases a PeripheralClaim and all its reserved pins atomically,
-// permanently invalidating all copies of claim.
+// permanently invalidating all copies of claim. Caller must close()/destroy() any Bus
+// or Peripheral bound to claim before releasing it.
 pub fn (mut h Hal) release_peripheral(claim PeripheralClaim) ! {
 	if !h.valid || h.mtx == unsafe { nil } {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized hal')
@@ -882,9 +899,10 @@ fn (mut h Hal) bind_claim_for_peripheral(claim PeripheralClaim, cfg PeripheralCo
 
 // new_bus validates a live single-use PeripheralClaim against h, board capability, and clock limits,
 // constructing a serialized Bus. Rejects released, foreign, or already-bound claims.
+// max_transfer_bytes is capped at max_int - 64 to match byte-slice allocation headroom in copy_to_bus.
 pub fn new_bus(mut h Hal, claim PeripheralClaim, cfg BusConfig) !Bus {
 	if cfg.kind == .unset || cfg.clock_hz == 0 || cfg.max_transfer_bytes <= 0
-		|| cfg.provider_fn == unsafe { nil } {
+		|| cfg.max_transfer_bytes > max_int - 64 || cfg.provider_fn == unsafe { nil } {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid bus config')
 	}
 	h.bind_claim_for_bus(claim, cfg)!
@@ -962,8 +980,13 @@ pub fn (mut bus Bus) transfer(ctx &bctx.Context, address u16, mode TransferMode,
 	if res.tx_bytes < 0 || res.tx_bytes > tx.len || res.rx_bytes < 0 || res.rx_bytes > rx.len {
 		return errors.new_literal(err_provider_failed, .unavailable, 'bus provider returned invalid byte counts')
 	}
-	bus.tx_count++
-	bus.bytes_moved += u64(res.tx_bytes + res.rx_bytes)
+	bus.tx_count = if bus.tx_count == max_u64 { max_u64 } else { bus.tx_count + 1 }
+	moved := u64(res.tx_bytes) + u64(res.rx_bytes)
+	bus.bytes_moved = if bus.bytes_moved > max_u64 - moved {
+		max_u64
+	} else {
+		bus.bytes_moved + moved
+	}
 	return res
 }
 
@@ -990,17 +1013,31 @@ pub fn (mut bus Bus) copy_to_bus(mut ctx bctx.Context, mut reader byteio.ReaderR
 	if progress == unsafe { nil } || chunk_size <= 0 || chunk_size > bus.cfg.max_transfer_bytes {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid copy_to_bus config')
 	}
+	if bus.cfg.kind == .uart && address != 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'uart transfer requires zero address')
+	}
 	if !ctx.is_initialized() {
 		return errors.new_literal(err_invalid_context, .invalid_input, 'invalid bus context')
+	}
+	ctx.check() or {
+		return map_ctx_error(err)
+	}
+	if !bus.is_open() {
+		return errors.new_literal(err_closed, .closed, 'bus is closed')
 	}
 	mut chunk := []u8{len: chunk_size, cap: chunk_size}
 	defer {
 		unsafe { chunk.free() }
 	}
 	mut total_written := u64(0)
+	chunk_u64 := u64(chunk_size)
 	for {
 		ctx.check() or {
 			return map_ctx_error(err)
+		}
+		if progress.bytes_read > max_u64 - chunk_u64
+			|| progress.bytes_written > max_u64 - chunk_u64 || total_written > max_u64 - chunk_u64 {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'transfer progress counter overflow')
 		}
 		n := reader.read(mut chunk) or {
 			if byteio.is_eof(err) {

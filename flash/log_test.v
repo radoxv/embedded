@@ -707,3 +707,227 @@ fn test_flash_log_defensive_invariants_foreign_device_corrupt_latest_nor_dirty_a
 	rot_log.sync(mut rot_dev)!
 	assert !rot_log.is_sync_uncertain()
 }
+
+fn test_flash_log_max_u64_seq_overflow_and_unequal_wear_partial_recovery() ! {
+	parts := [
+		PartitionSpec{
+			id:           1
+			name:         'log'
+			start_sector: 0
+			sector_count: 2
+			access:       .read_write
+			checksum:     codec.ChecksumPolicy.crc32c
+		},
+	]
+	defer {
+		unsafe { parts.free() }
+	}
+	mut dev := new_flash_memory(make_log_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+		64, 2, 2, 50), parts)!
+	defer {
+		dev.destroy()
+	}
+	mut fl := open_flash_log(&dev, FlashLogConfig{
+		partition_id: 1
+		sync_policy:  .no_sync
+	})!
+	defer {
+		fl.destroy()
+	}
+
+	pay := []u8{len: 12, cap: 12, init: u8(0x61)}
+	mut dst := []u8{len: 36, cap: 36}
+	defer {
+		unsafe {
+			pay.free()
+			dst.free()
+		}
+	}
+
+	// 1. Fill to sector boundary, advance next_seq to max_u64 - 1, commit max_u64 - 1,
+	//    then verify subsequent append fails atomically with err_overflow without erasing sector 0.
+	_ = fl.append(mut dev, pay)! // (0,0) seq 1
+	_ = fl.append(mut dev, pay)! // (0,1) seq 2
+	_ = fl.append(mut dev, pay)! // (1,0) seq 3
+	fl.next_seq = max_u64 - 1
+	s_last := fl.append(mut dev, pay)! // (1,1) seq max_u64 - 1; cursor wraps with sector_needs_erase=true
+	assert s_last == max_u64 - 1
+	assert fl.sector_needs_erase
+	erases_before := fl.wear_stats(&dev)!.total_erases
+	if _ := fl.append(mut dev, pay) {
+		assert false
+	} else {
+		expect_log_err(err, err_overflow)
+	}
+	assert fl.wear_stats(&dev)!.total_erases == erases_before
+	assert fl.len() == 4
+	assert fl.latest_seq() == max_u64 - 1
+
+	// Reopening/recovering a log whose latest valid record is max_u64 - 1 succeeds read-only
+	// and continues to reject appends with err_overflow (zero wraparound to 0).
+	rep := fl.recover(&dev)!
+	assert rep.valid_records == 4
+	assert rep.latest_seq == max_u64 - 1
+	inf_last := fl.read_latest_into(&dev, mut dst)!
+	assert inf_last.seq == max_u64 - 1 && dst[0] == 0x61
+	if _ := fl.append(mut dev, pay) {
+		assert false
+	} else {
+		expect_log_err(err, err_overflow)
+	}
+
+	// 2. Dirty torn_write at next_seq == max_u64 - 1 burns max_u64 - 1 and next append fails err_overflow.
+	mut dev2 := new_flash_memory(make_log_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+		64, 2, 2, 50), parts)!
+	defer {
+		dev2.destroy()
+	}
+	mut fl2 := open_flash_log(&dev2, FlashLogConfig{
+		partition_id: 1
+		sync_policy:  .no_sync
+	})!
+	defer {
+		fl2.destroy()
+	}
+	fl2.next_seq = max_u64 - 1
+	dev2.set_fault(pages.FaultSpec{
+		kind:       .torn_write
+		lifetime:   .one_shot
+		after_ops:  1
+		torn_bytes: 20
+	})!
+	if _ := fl2.append(mut dev2, pay) {
+		assert false
+	} else {
+		expect_log_err(err, err_io_failed)
+	}
+	if _ := fl2.append(mut dev2, pay) {
+		assert false
+	} else {
+		expect_log_err(err, err_overflow)
+	}
+
+	// 3. Forged valid record with seq == max_u64 on flash causes recover() to fail atomically with err_overflow.
+	mut dev3 := new_flash_memory(make_log_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+		64, 2, 2, 50), parts)!
+	defer {
+		dev3.destroy()
+	}
+	mut fl3 := open_flash_log(&dev3, FlashLogConfig{
+		partition_id: 1
+		sync_policy:  .no_sync
+	})!
+	defer {
+		fl3.destroy()
+	}
+	assert fl3.append(mut dev3, pay)! == 1
+	mut forged := []u8{len: 64, cap: 64}
+	defer {
+		unsafe { forged.free() }
+	}
+	_ = encode_page_record(mut forged, 64, fl3.part_id_buf, max_u64, pay)
+	dev3.program_page(1, 1, forged)!
+	if _ := fl3.recover(&dev3) {
+		assert false
+	} else {
+		expect_log_err(err, err_overflow)
+	}
+	// Live state untouched on failed recover()!
+	assert fl3.len() == 1
+	assert fl3.oldest_seq() == 1
+	assert fl3.latest_seq() == 1
+	assert fl3.next_seq == 2
+	assert fl3.write_sector == 0
+	assert fl3.write_page == 1
+	assert fl3.rotation_count() == 0
+	assert !fl3.is_sync_uncertain()
+	inf3 := fl3.read_latest_into(&dev3, mut dst)!
+	assert inf3.seq == 1 && dst[0] == 0x61
+
+	// 4. valid_count == 0 with multiple partially-corrupt sectors and unequal wear:
+	//    recover() must prefer the least-worn partial sector (sector 1, 0 erases over sector 0, 5 erases).
+	mut dev4 := new_flash_memory(make_log_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+		64, 2, 2, 50), parts)!
+	defer {
+		dev4.destroy()
+	}
+	for _ in 0 .. 5 {
+		dev4.erase_sector(1, 0)!
+	}
+	// Dirtied page 0 in both sector 0 (rel_page 0) and sector 1 (rel_page 2), leaving page 1 erased in each.
+	dirty_page := []u8{len: 64, cap: 64, init: u8(0x33)}
+	defer {
+		unsafe { dirty_page.free() }
+	}
+	dev4.program_page(1, 0, dirty_page)!
+	dev4.program_page(1, 2, dirty_page)!
+	mut fl4 := open_flash_log(&dev4, FlashLogConfig{
+		partition_id: 1
+		sync_policy:  .no_sync
+	})!
+	defer {
+		fl4.destroy()
+	}
+	rep4 := fl4.recover(&dev4)!
+	assert rep4.valid_records == 0
+	assert rep4.corrupt_pages == 2
+	assert rep4.write_sector == 1
+	assert rep4.write_page == 1
+	assert !rep4.sector_needs_erase
+
+	// 5. Dirty final-page tear crossing a sector boundary under .sync_on_sector_rotate
+	//    must preserve pending_rotate_sync so the next append into the fresh sector syncs.
+	parts3 := [
+		PartitionSpec{
+			id:           1
+			name:         'rot3'
+			start_sector: 0
+			sector_count: 3
+			access:       .read_write
+			checksum:     codec.ChecksumPolicy.crc32c
+		},
+	]
+	defer {
+		unsafe { parts3.free() }
+	}
+	mut dev5 := new_flash_memory(make_log_flash_cfg(.strict_erased_only, .fail_on_worn_out,
+		64, 2, 3, 50), parts3)!
+	defer {
+		dev5.destroy()
+	}
+	mut fl5 := open_flash_log(&dev5, FlashLogConfig{
+		partition_id: 1
+		sync_policy:  .sync_on_sector_rotate
+	})!
+	defer {
+		fl5.destroy()
+	}
+	// Commit sector 0 page 0, then tear sector 0 page 1 (dirty boundary advance to sector 1 page 0).
+	assert fl5.append(mut dev5, pay)! == 1
+	dev5.set_fault(pages.FaultSpec{
+		kind:       .torn_write
+		lifetime:   .one_shot
+		after_ops:  1
+		torn_bytes: 20
+	})!
+	if _ := fl5.append(mut dev5, pay) {
+		assert false
+	} else {
+		expect_log_err(err, err_io_failed)
+	}
+	assert fl5.write_sector == 1 && fl5.write_page == 0 && !fl5.sector_needs_erase
+	// Next append writes (1, 0) into already-erased sector 1 and MUST honor pending_rotate_sync.
+	dev5.set_fault(pages.FaultSpec{
+		kind:      .io_sync_error
+		lifetime:  .one_shot
+		after_ops: 1
+	})!
+	if _ := fl5.append(mut dev5, pay) {
+		assert false
+	} else {
+		expect_log_err(err, err_io_failed)
+	}
+	assert fl5.is_sync_uncertain()
+	fl5.sync(mut dev5)!
+	assert !fl5.is_sync_uncertain()
+}

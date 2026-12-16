@@ -1006,3 +1006,263 @@ fn test_task_table_lifecycle_and_overflow() ! {
 	tt_ovf.next_id = 1
 	_ = tt_ovf.register(TaskSpec{ name: 'live_on_destroy', priority: 5, stack_bytes: 512 })!
 }
+
+fn queue_drop_oldest_producer_worker(q_ptr &StaticQueue[u64], start u64, count u64, accepted_ptr &AtomicU64, fail_ptr &AtomicU64) {
+	mut q := unsafe { q_ptr }
+	mut acc := unsafe { accepted_ptr }
+	mut fail := unsafe { fail_ptr }
+	for i := u64(0); i < count; i++ {
+		ok := q.try_push(start + i) or {
+			errors.destroy_error(err)
+			stdatomic.store_u64(&fail.val, 1)
+			return
+		}
+		if ok {
+			stdatomic.add_u64(&acc.val, 1)
+		}
+	}
+}
+
+@[heap]
+struct AtomicSeen4 {
+mut:
+	w0 u64
+	w1 u64
+	w2 u64
+	w3 u64
+}
+
+fn (mut s AtomicSeen4) mark_unique(bit_idx int) bool {
+	word_ptr := match bit_idx / 64 {
+		0 { &s.w0 }
+		1 { &s.w1 }
+		2 { &s.w2 }
+		else { &s.w3 }
+	}
+	bit := u64(1) << u64(bit_idx % 64)
+	for {
+		cur := stdatomic.load_u64(word_ptr)
+		if (cur & bit) != 0 {
+			return false
+		}
+		if stdatomic.compare_and_swap_u64(word_ptr, cur, cur | bit) {
+			return true
+		}
+	}
+	return false
+}
+
+fn queue_drop_oldest_consumer_worker(q_ptr &StaticQueue[u64], popped_ptr &AtomicU64, closed_ptr &AtomicU64, fail_ptr &AtomicU64, seen_ptr &AtomicSeen4) {
+	mut q := unsafe { q_ptr }
+	mut popped := unsafe { popped_ptr }
+	mut closed_hits := unsafe { closed_ptr }
+	mut fail := unsafe { fail_ptr }
+	mut seen := unsafe { seen_ptr }
+	start_ns := time.sys_mono_now()
+	for {
+		val, got := q.try_pop() or {
+			if errors.code_of(err) == err_closed {
+				stdatomic.add_u64(&closed_hits.val, 1)
+			} else {
+				stdatomic.store_u64(&fail.val, 1)
+			}
+			errors.destroy_error(err)
+			return
+		}
+		if got {
+			if val < 1 || val > 206 || !seen.mark_unique(int(val - 1)) {
+				stdatomic.store_u64(&fail.val, 1)
+				return
+			}
+			stdatomic.add_u64(&popped.val, 1)
+		} else {
+			if time.sys_mono_now() - start_ns > u64(rt_test_timeout_ns) {
+				stdatomic.store_u64(&fail.val, 1)
+				return
+			}
+			time.sleep(20 * time.microsecond)
+		}
+	}
+}
+
+fn event_flag_all_bits_waiter(f_ptr &EventFlag, ready_ptr &AtomicU64, matched_ptr &AtomicU64, closed_ptr &AtomicU64, fail_ptr &AtomicU64) {
+	mut f := unsafe { f_ptr }
+	mut ready := unsafe { ready_ptr }
+	mut matched := unsafe { matched_ptr }
+	mut closed_hits := unsafe { closed_ptr }
+	mut fail := unsafe { fail_ptr }
+	mut bg := bctx.background()
+	defer {
+		bg.destroy()
+	}
+	mut to_ctx, mut to_cancel := bctx.with_timeout_bounded(mut bg, 5 * time.second, 4,
+		4) or {
+		errors.destroy_error(err)
+		stdatomic.store_u64(&fail.val, 1)
+		return
+	}
+	defer {
+		to_cancel.close()
+		to_ctx.destroy()
+	}
+	mask := u64(0b110)
+	stdatomic.add_u64(&ready.val, 1)
+	for {
+		bits := f.wait(&to_ctx, .task, mask, .all_bits, true) or {
+			if errors.code_of(err) == err_closed {
+				stdatomic.add_u64(&closed_hits.val, 1)
+			} else {
+				stdatomic.store_u64(&fail.val, 1)
+			}
+			errors.destroy_error(err)
+			return
+		}
+		if (bits & mask) == mask {
+			stdatomic.add_u64(&matched.val, 1)
+		} else {
+			stdatomic.store_u64(&fail.val, 1)
+			return
+		}
+	}
+}
+
+fn test_static_queue_drop_oldest_and_event_flag_all_bits_tsan() ! {
+	// 1. Concurrent drop_oldest StaticQueue conservation + uniqueness + forced eviction under TSan:
+	//    len() + popped + evicted == accepted, rejected == 0, evicted >= 2, no duplicate/corrupt items.
+	mut qbox := &StaticQueueBox{
+		q: new_static_queue[u64](StaticQueueConfig{
+			capacity:         4
+			overflow_policy:  .drop_oldest
+			poll_interval_ns: 50_000
+		})!
+	}
+	mut accepted := &AtomicU64{}
+	mut popped := &AtomicU64{}
+	mut q_closed := &AtomicU64{}
+	mut q_fail := &AtomicU64{}
+	mut seen := &AtomicSeen4{}
+	defer {
+		qbox.q.destroy()
+		unsafe {
+			free(seen)
+			free(qbox)
+			free(accepted)
+			free(popped)
+			free(q_closed)
+			free(q_fail)
+		}
+	}
+	// Pre-fill 6 items into capacity-4 queue to guarantee >= 2 evictions before concurrent phase.
+	for i := u64(1); i <= 6; i++ {
+		q_push_expect(mut qbox.q, i, true)!
+		stdatomic.add_u64(&accepted.val, 1)
+	}
+	assert qbox.q.evicted_count() == 2
+
+	p1 := spawn queue_drop_oldest_producer_worker(&qbox.q, 7, 100, accepted, q_fail)
+	p2 := spawn queue_drop_oldest_producer_worker(&qbox.q, 107, 100, accepted, q_fail)
+	c1 := spawn queue_drop_oldest_consumer_worker(&qbox.q, popped, q_closed, q_fail, seen)
+	c2 := spawn queue_drop_oldest_consumer_worker(&qbox.q, popped, q_closed, q_fail, seen)
+	p1.wait()
+	p2.wait()
+	qbox.q.close()!
+	c1.wait()
+	c2.wait()
+	assert stdatomic.load_u64(&q_fail.val) == 0
+	assert stdatomic.load_u64(&accepted.val) == 206
+	assert stdatomic.load_u64(&q_closed.val) == 2
+	assert qbox.q.len() == 0
+	assert qbox.q.rejected_count() == 0
+	assert qbox.q.evicted_count() >= 2
+	assert stdatomic.load_u64(&popped.val) + qbox.q.evicted_count() == 206
+
+	// 2. Concurrent EventFlag .all_bits single-winner CAS and clean close under TSan.
+	mut fbox := &EventFlagBox{
+		f: new_event_flag(EventFlagConfig{
+			initial_bits:     0
+			poll_interval_ns: 50_000
+		})!
+	}
+	mut ready := &AtomicU64{}
+	mut matched := &AtomicU64{}
+	mut f_closed := &AtomicU64{}
+	mut f_fail := &AtomicU64{}
+	defer {
+		fbox.f.destroy()
+		unsafe {
+			free(fbox)
+			free(ready)
+			free(matched)
+			free(f_closed)
+			free(f_fail)
+		}
+	}
+	w1 := spawn event_flag_all_bits_waiter(&fbox.f, ready, matched, f_closed, f_fail)
+	w2 := spawn event_flag_all_bits_waiter(&fbox.f, ready, matched, f_closed, f_fail)
+	ready_start := time.sys_mono_now()
+	for stdatomic.load_u64(&ready.val) < 2 && stdatomic.load_u64(&f_fail.val) == 0 {
+		if time.sys_mono_now() - ready_start > u64(rt_test_timeout_ns) {
+			stdatomic.store_u64(&f_fail.val, 1)
+			break
+		}
+		time.sleep(50 * time.microsecond)
+	}
+	// Setting only bit 1 (0b010) must not satisfy .all_bits(0b110).
+	_ = fbox.f.set(0b010)!
+	time.sleep(200 * time.microsecond)
+	assert stdatomic.load_u64(&matched.val) == 0
+	// Setting bit 2 (0b100) completes mask 0b110; exactly one waiter claims it via atomic CAS.
+	_ = fbox.f.set(0b100)!
+	start_ns := time.sys_mono_now()
+	for stdatomic.load_u64(&matched.val) < 1 && stdatomic.load_u64(&f_fail.val) == 0 {
+		if time.sys_mono_now() - start_ns > u64(rt_test_timeout_ns) {
+			stdatomic.store_u64(&f_fail.val, 1)
+			break
+		}
+		time.sleep(50 * time.microsecond)
+	}
+	fbox.f.close()!
+	w1.wait()
+	w2.wait()
+	assert stdatomic.load_u64(&f_fail.val) == 0
+	assert stdatomic.load_u64(&ready.val) == 2
+	assert stdatomic.load_u64(&matched.val) == 1
+	assert stdatomic.load_u64(&f_closed.val) == 2
+}
+
+fn test_spsc_irq_ring_len_across_u64_counter_rollover() ! {
+	mut r := new_spsc_irq_ring[u64](SpscIrqRingConfig{ capacity: 4 })!
+	defer {
+		r.destroy()
+	}
+	// Seed head and tail right below max_u64 so pushes cross 2^64 -> 0 rollover.
+	stdatomic.store_u64(&r.state.head, max_u64 - 1)
+	stdatomic.store_u64(&r.state.tail, max_u64 - 1)
+	assert r.len() == 0
+
+	assert r.try_push_irq(101) == .ok // tail = max_u64
+	assert r.len() == 1
+	assert r.try_push_irq(102) == .ok // tail = 0 (rolled over!)
+	assert r.len() == 2
+	assert r.try_push_irq(103) == .ok // tail = 1
+	assert r.len() == 3
+	assert r.try_push_irq(104) == .ok // tail = 2 (full!)
+	assert r.len() == 4
+	assert r.try_push_irq(105) == .full
+
+	v1, s1 := r.try_pop_irq()
+	assert s1 == .ok && v1 == 101 && r.len() == 3
+	v2, s2 := r.try_pop_irq()
+	assert s2 == .ok && v2 == 102 && r.len() == 2
+	v3, s3 := r.try_pop_irq()
+	assert s3 == .ok && v3 == 103 && r.len() == 1
+	v4, s4 := r.try_pop_irq()
+	assert s4 == .ok && v4 == 104 && r.len() == 0
+	_, s5 := r.try_pop_irq()
+	assert s5 == .empty
+
+	// Stale-tail snapshot where head has overtaken tail by 1 must report 0 (never cap).
+	stdatomic.store_u64(&r.state.tail, 5)
+	stdatomic.store_u64(&r.state.head, 6)
+	assert r.len() == 0
+}

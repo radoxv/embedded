@@ -317,11 +317,13 @@ fn test_flash_nor_bit_clear_last_byte_atomicity() ! {
 	}
 	fl.program_page(1, 0, second)!
 
-	// 0xe0 -> 0xe1 at LAST byte attempts 0->1 and must fail preserving entire page
+	// Legal 1->0 bit-clear at byte 0 paired with illegal 0->1 at LAST byte must fail
+	// atomically preserving the entire page (including byte 0).
 	mut bad := fill_bytes(64, 0xe0)
 	defer {
 		unsafe { bad.free() }
 	}
+	bad[0] = 0xc0
 	bad[63] = 0xe1
 	if _ := fl.program_page(1, 0, bad) {
 		assert false
@@ -889,4 +891,58 @@ fn test_flash_corrupt_byte_fault_offsets_lifetimes_and_dst_atomicity() ! {
 		_ = fl2.raw_page_bytes_into(2, 0, mut raw)!
 		assert raw == pat
 	}
+}
+
+fn test_flash_wear_counter_overflow_atomic_and_total_saturation() ! {
+	parts := [
+		PartitionSpec{
+			id:           1
+			name:         'rw'
+			start_sector: 0
+			sector_count: 2
+			access:       .read_write
+			checksum:     codec.ChecksumPolicy.crc32c
+		},
+	]
+	defer {
+		unsafe { parts.free() }
+	}
+	mut fl := new_flash_memory(make_cfg(.strict_erased_only, .warn_only, 10), parts)!
+	defer {
+		fl.destroy()
+	}
+
+	pat := fill_bytes(64, 0x5a)
+	defer {
+		unsafe { pat.free() }
+	}
+	fl.program_page(1, 0, pat)!
+
+	// At max_u64 under .warn_only, erase_sector must fail closed atomically with err_overflow
+	// without wrapping sector_erase_cnt to 0 or erasing page data.
+	fl.sector_erase_cnt[0] = max_u64
+	if _ := fl.erase_sector(1, 0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_overflow
+		assert errors.category_of(err) == .invalid_input
+		errors.destroy_error(err)
+	}
+	assert fl.sector_erases(0)! == max_u64
+	mut got := fill_bytes(64, 0)
+	defer {
+		unsafe { got.free() }
+	}
+	_ = fl.read_into(1, 0, mut got)!
+	assert got == pat
+
+	// Summing wear across multiple high-wear sectors must saturate at max_u64 (never wrap).
+	fl.sector_erase_cnt[0] = max_u64 / 2 + 10
+	fl.sector_erase_cnt[1] = max_u64 / 2 + 10
+	ws_dev := fl.wear_stats()
+	assert ws_dev.total_erases == max_u64
+	assert ws_dev.max_sector_erases == max_u64 / 2 + 10
+	ws_part := fl.partition_wear_stats(1)!
+	assert ws_part.total_erases == max_u64
+	assert ws_part.max_sector_erases == max_u64 / 2 + 10
 }

@@ -539,3 +539,106 @@ fn test_scheduler_externally_synchronized_concurrent_tsan() ! {
 	assert box.ops == 400
 	assert box.sched.stats().yield_count == 400
 }
+
+fn test_ready_queue_nonzero_base_priority_word_boundaries_and_single_class() ! {
+	// Non-zero min_priority (5..135 = 131 classes across 3 bitmap words):
+	// tests class indices 0 (prio 5), 63 (prio 68), 64 (prio 69), 127 (prio 132), 128 (prio 133), 130 (prio 135).
+	prios := [u8(5), 68, 69, 132, 133, 135]
+	defer {
+		unsafe { prios.free() }
+	}
+	mut tt := new_task_table(TaskTableConfig{
+		max_tasks:       8
+		min_priority:    5
+		max_priority:    135
+		min_stack_bytes: 256
+		max_generation:  4
+	})!
+	defer {
+		tt.destroy()
+	}
+	mut refs := []TaskRef{len: prios.len, cap: prios.len}
+	defer {
+		unsafe { refs.free() }
+	}
+	for idx, p in prios {
+		refs[idx] = tt.register(TaskSpec{
+			name:        'nb'
+			priority:    p
+			stack_bytes: 256
+		})!
+	}
+
+	mut q_lo := new_ready_queue(ReadyQueueConfig{
+		max_tasks:      8
+		min_priority:   5
+		max_priority:   135
+		priority_order: .lowest_value_first
+	})!
+	defer {
+		q_lo.destroy()
+	}
+	for i := refs.len - 1; i >= 0; i-- {
+		q_lo.enqueue(refs[i])!
+	}
+	for p in prios {
+		got, ok := q_lo.dequeue_next()!
+		assert ok && got.priority() == p
+	}
+	assert q_lo.is_empty()
+
+	mut q_hi := new_ready_queue(ReadyQueueConfig{
+		max_tasks:      8
+		min_priority:   5
+		max_priority:   135
+		priority_order: .highest_value_first
+	})!
+	defer {
+		q_hi.destroy()
+	}
+	for r in refs {
+		q_hi.enqueue(r)!
+	}
+	for i := prios.len - 1; i >= 0; i-- {
+		got, ok := q_hi.dequeue_next()!
+		assert ok && got.priority() == prios[i]
+	}
+	assert q_hi.is_empty()
+
+	// Single priority class edge (min_priority == max_priority == 255) and
+	// Scheduler transition(running, .terminated) -> dispatch_next -> terminate.
+	mut s := new_scheduler(SchedulerConfig{
+		max_tasks:       4
+		min_priority:    255
+		max_priority:    255
+		min_stack_bytes: 256
+		max_generation:  4
+		priority_order:  .highest_value_first
+		preemption:      .preemptive
+	})!
+	defer {
+		s.destroy()
+	}
+	a := s.register(TaskSpec{
+		name:        'a'
+		priority:    255
+		stack_bytes: 256
+	})!
+	b := s.register(TaskSpec{
+		name:        'b'
+		priority:    255
+		stack_bytes: 256
+	})!
+	r1, ok1 := s.dispatch_next()!
+	assert ok1 && r1.task_id() == a.task_id()
+	s.transition(a, .terminated)!
+	assert s.current() == none
+	assert_sched_state(&s, a, .terminated)!
+	r2, ok2 := s.dispatch_next()!
+	assert ok2 && r2.task_id() == b.task_id()
+	s.terminate(a)!
+	assert s.active_count() == 1
+	assert s.current() or { TaskRef{} }.task_id() == b.task_id()
+	s.terminate(b)!
+	assert s.active_count() == 0
+}

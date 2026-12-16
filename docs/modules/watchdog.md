@@ -25,7 +25,7 @@ and bounded event history. Explicitly **not** a safety supervisor
 | `err_clock_regression` | `80606` | `invalid_input` | Monotonic timestamp precedes last observed event timestamp |
 | `err_early_kick` | `80607` | `conflict` | Kick arrived before `min_interval_ns` in `.windowed` mode (atomic: deadline unchanged) |
 | `err_expired` | `80608` | `timeout` | Watchdog deadline expired; must restart/reset before kicking again |
-| `err_overflow` | `80609` | `invalid_input` | Monotonic deadline addition overflow |
+| `err_overflow` | `80609` | `invalid_input` | Monotonic deadline addition or heartbeat sequence overflow |
 
 ## Public API
 
