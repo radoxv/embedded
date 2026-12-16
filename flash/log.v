@@ -136,7 +136,7 @@ pub fn (f &FlashDevice) partition_wear_stats(part_id u32) !WearStats {
 	for i in 0 .. cnt {
 		abs_sec := first + i
 		c := f.sector_erase_cnt[abs_sec]
-		total += c
+		total = if total > max_u64 - c { max_u64 } else { total + c }
 		if c < min_e {
 			min_e = c
 		}
@@ -497,7 +497,7 @@ pub fn (mut l FlashLog) recover(dev &FlashDevice) !RecoveryReport {
 			_ = dev.raw_page_bytes_into(l.part_id, rel_page, mut l.scratch_page)!
 			dec := decode_page_record(l.scratch_page, l.page_size, l.part_id_buf)
 			if dec.status == 0 {
-				is_prog := dev.programmed_pages.test(abs_page) or { false }
+				is_prog := bitset_test_safe(&dev.programmed_pages, abs_page)
 				if is_prog && dev.cfg.program_policy == .strict_erased_only {
 					// A 0-byte torn_write left 0xff bytes while marking the page programmed;
 					// treat as dirty so strict_erased_only never retries programming in place.
@@ -567,16 +567,24 @@ pub fn (mut l FlashLog) recover(dev &FlashDevice) !RecoveryReport {
 			new_write_page = 0
 			new_needs_erase = false
 		} else {
-			// Otherwise use first sector with trailing erased pages after a torn write.
+			// Otherwise use least-worn sector with trailing erased pages (tie-break: lowest index).
 			mut found_partial := false
+			mut best_partial_s := u32(0)
+			mut best_partial_e := max_u64
 			for s in 0 .. sec_cnt {
 				if l.sec_last_non_eras[s] + 1 < pps {
-					new_write_sector = u32(s)
-					new_write_page = u32(l.sec_last_non_eras[s] + 1)
-					new_needs_erase = false
-					found_partial = true
-					break
+					e := dev.sector_erases(l.start_sector + u32(s))!
+					if !found_partial || e < best_partial_e {
+						found_partial = true
+						best_partial_s = u32(s)
+						best_partial_e = e
+					}
 				}
+			}
+			if found_partial {
+				new_write_sector = best_partial_s
+				new_write_page = u32(l.sec_last_non_eras[int(best_partial_s)] + 1)
+				new_needs_erase = false
 			}
 			if !found_partial {
 				// All sectors dirty/corrupt: pick least-worn sector for erase.
@@ -719,7 +727,7 @@ fn (mut l FlashLog) sector_is_clean_erased(dev &FlashDevice, rel_sector u32) boo
 	for p in 0 .. pps {
 		abs_page := int((l.start_sector + rel_sector) * l.pages_per_sector + u32(p))
 		if dev.cfg.program_policy == .strict_erased_only
-			&& (dev.programmed_pages.test(abs_page) or { false }) {
+			&& bitset_test_safe(&dev.programmed_pages, abs_page) {
 			return false
 		}
 		rel_page := rel_sector * l.pages_per_sector + u32(p)
@@ -816,7 +824,7 @@ pub fn (mut l FlashLog) append(mut dev FlashDevice, payload []u8) !u64 {
 	// Verify target page is genuinely clean erased before programming (prevents
 	// pre-dirtied NOR bytes from defeating commit_magic under .nor_bit_clear_only).
 	if dev.cfg.program_policy == .strict_erased_only
-		&& (dev.programmed_pages.test(abs_page) or { false }) {
+		&& bitset_test_safe(&dev.programmed_pages, abs_page) {
 		return errors.new_literal(err_not_erased, .conflict, 'target flash log page already programmed')
 	}
 	_ = dev.raw_page_bytes_into(l.part_id, rel_page, mut l.scratch_page)!
@@ -846,7 +854,7 @@ pub fn (mut l FlashLog) append(mut dev FlashDevice, payload []u8) !u64 {
 			}
 		}
 		mut dirty := dev.cfg.program_policy == .strict_erased_only
-			&& (dev.programmed_pages.test(abs_page) or { false })
+			&& bitset_test_safe(&dev.programmed_pages, abs_page)
 		if !dirty && read_ok && !is_page_erased(l.scratch_page, l.page_size) {
 			dirty = true
 		}
@@ -856,8 +864,11 @@ pub fn (mut l FlashLog) append(mut dev FlashDevice, payload []u8) !u64 {
 				l.next_seq++
 			}
 			l.advance_cursor_after_page(true)
-			if l.write_page == 0 && !l.sector_needs_erase {
-				if !l.sector_is_clean_erased(dev, l.write_sector) {
+			if l.write_page == 0 {
+				if l.sync_policy == .sync_on_sector_rotate {
+					l.pending_rotate_sync = true
+				}
+				if !l.sector_needs_erase && !l.sector_is_clean_erased(dev, l.write_sector) {
 					l.sector_needs_erase = true
 				}
 			}

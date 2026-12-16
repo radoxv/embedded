@@ -866,15 +866,28 @@ fn bus_worker(bus_in &Bus, iters int, addr u16, ok_cnt &AtomicCounter) {
 	}
 }
 
-fn pin_worker(hal_in &Hal, pin_id u32, iters int, wins &AtomicCounter) {
+fn pin_worker(hal_in &Hal, pin_id u32, iters int, wins &AtomicCounter, busy &AtomicCounter, unexpected &AtomicCounter) {
 	mut h := unsafe { &Hal(hal_in) }
 	mut w := unsafe { &AtomicCounter(wins) }
+	mut b := unsafe { &AtomicCounter(busy) }
+	mut bad := unsafe { &AtomicCounter(unexpected) }
 	for _ in 0 .. iters {
 		if p := h.claim_pin(pin_id, .gpio_out, .output_push_pull) {
 			stdatomic.add_i64(&w.val, 1)
-			h.write_pin(p, .high) or { errors.destroy_error(err) }
-			h.release_pin(p) or { errors.destroy_error(err) }
+			h.write_pin(p, .high) or {
+				stdatomic.add_i64(&bad.val, 1)
+				errors.destroy_error(err)
+			}
+			h.release_pin(p) or {
+				stdatomic.add_i64(&bad.val, 1)
+				errors.destroy_error(err)
+			}
 		} else {
+			if errors.code_of(err) == err_pin_busy {
+				stdatomic.add_i64(&b.val, 1)
+			} else {
+				stdatomic.add_i64(&bad.val, 1)
+			}
 			errors.destroy_error(err)
 		}
 	}
@@ -894,15 +907,25 @@ fn run_concurrent_hal_workers(bus_in &Bus, hal_in &Hal, mut st MockBusState) {
 	assert st.max_active == 1
 
 	mut p_wins := &AtomicCounter{}
+	mut p_busy := &AtomicCounter{}
+	mut p_bad := &AtomicCounter{}
 	defer {
-		unsafe { free(p_wins) }
+		unsafe {
+			free(p_wins)
+			free(p_busy)
+			free(p_bad)
+		}
 	}
-	pt1 := spawn pin_worker(hal_in, 1, 50, p_wins)
-	pt2 := spawn pin_worker(hal_in, 1, 50, p_wins)
+	pt1 := spawn pin_worker(hal_in, 1, 50, p_wins, p_busy, p_bad)
+	pt2 := spawn pin_worker(hal_in, 1, 50, p_wins, p_busy, p_bad)
 	pt1.wait()
 	pt2.wait()
 
-	assert stdatomic.load_i64(&p_wins.val) > 0
+	wins_total := stdatomic.load_i64(&p_wins.val)
+	busy_total := stdatomic.load_i64(&p_busy.val)
+	assert stdatomic.load_i64(&p_bad.val) == 0
+	assert wins_total >= 1 && wins_total <= 100
+	assert wins_total + busy_total == 100
 }
 
 fn test_hal_concurrent_bus_and_pin_tsan() ! {
@@ -1352,10 +1375,12 @@ fn test_hal_bus_short_write_copy_zero_progress_and_transfer_shape() ! {
 
 struct PostLockCancelState {
 mut:
-	in_provider u64
-	release     u64
-	calls       u64
-	waiter_err  u64
+	in_provider    u64
+	waiter_started u64
+	release        u64
+	timed_out      u64
+	calls          u64
+	waiter_err     u64
 }
 
 fn blocking_bus_provider(user_data voidptr, ctx &bctx.Context, spec BusTransferSpec, tx []u8, mut rx []u8) !BusTransferResult {
@@ -1366,7 +1391,11 @@ fn blocking_bus_provider(user_data voidptr, ctx &bctx.Context, spec BusTransferS
 	stdatomic.add_u64(&st.calls, 1)
 	stdatomic.store_u64(&st.in_provider, 1)
 	deadline := time.sys_mono_now() + u64(5_000_000_000)
-	for stdatomic.load_u64(&st.release) == 0 && time.sys_mono_now() < deadline {
+	for stdatomic.load_u64(&st.release) == 0 {
+		if time.sys_mono_now() >= deadline {
+			stdatomic.store_u64(&st.timed_out, 1)
+			break
+		}
 		time.sleep(1 * time.millisecond)
 	}
 	return BusTransferResult{
@@ -1396,6 +1425,7 @@ fn post_lock_waiter_worker(bus_ptr &Bus, ctx_ptr &bctx.Context, st_ptr &PostLock
 		unsafe { tx.free() }
 	}
 	mut empty := []u8{}
+	stdatomic.store_u64(&st.waiter_started, 1)
 	if _ := b.transfer(ctx_ptr, 0x48, .write_only, tx, mut empty) {
 		stdatomic.store_u64(&st.waiter_err, 0)
 	} else {
@@ -1411,15 +1441,22 @@ fn run_post_lock_cancel_workers(bus_ptr &Bus, bg_ptr &bctx.Context, wctx_ptr &bc
 	for stdatomic.load_u64(&st.in_provider) == 0 && time.sys_mono_now() < wait_dl {
 		time.sleep(1 * time.millisecond)
 	}
-	assert stdatomic.load_u64(&st.in_provider) == 1
+	holder_ready := stdatomic.load_u64(&st.in_provider) == 1
 
 	th_wait := spawn post_lock_waiter_worker(bus_ptr, wctx_ptr, st_ptr)
-	time.sleep(10 * time.millisecond)
+	for stdatomic.load_u64(&st.waiter_started) == 0 && time.sys_mono_now() < wait_dl {
+		time.sleep(1 * time.millisecond)
+	}
+	waiter_ready := stdatomic.load_u64(&st.waiter_started) == 1
+	time.sleep(15 * time.millisecond)
 	wcancel.cancel()
 	stdatomic.store_u64(&st.release, 1)
 
 	th_hold.wait()
 	th_wait.wait()
+	assert holder_ready
+	assert waiter_ready
+	assert stdatomic.load_u64(&st.timed_out) == 0
 }
 
 fn test_hal_bus_post_lock_context_cancel_skips_provider() ! {
@@ -1468,4 +1505,272 @@ fn test_hal_bus_post_lock_context_cancel_skips_provider() ! {
 	run_post_lock_cancel_workers(&bus, &bg, &wctx, mut wcancel, st)
 	assert stdatomic.load_u64(&st.waiter_err) == u64(err_canceled)
 	assert stdatomic.load_u64(&st.calls) == 1
+}
+
+fn test_hal_claim_pin_requires_supported_board_capability() ! {
+	mut prof := realtime.new_profile('cortex-m4', 'freertos', .gc_none, .soft_deadline)!
+	defer {
+		prof.destroy()
+	}
+
+	// 1. Unknown board capability (.spi == .unknown) rejects spi pin claim atomically.
+	mut b_no_spi := make_test_board(&prof, false)!
+	defer {
+		b_no_spi.destroy()
+	}
+	mut h_no_spi := new_hal(&b_no_spi, HalConfig{
+		max_pins:        8
+		max_peripherals: 4
+		max_generation:  4
+	})!
+	defer {
+		h_no_spi.destroy()
+	}
+	if _ := h_no_spi.claim_pin(5, .spi_mosi, .alternate) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_unsupported_capability
+		assert errors.category_of(err) == .unsupported
+		errors.destroy_error(err)
+	}
+	assert !h_no_spi.is_pin_claimed(5)
+	assert h_no_spi.claimed_count() == 0
+
+	// 2. Explicitly unsupported (.pwm == .unsupported) and undeclared (.gpio == .unknown)
+	//    board capabilities reject pin claims atomically.
+	f_pwm_gpio := [board.PinFunction.pwm_out, board.PinFunction.gpio_out]
+	defer {
+		unsafe { f_pwm_gpio.free() }
+	}
+	pins := [
+		board.PinSpec{
+			id:        1
+			label:     'PA0'
+			functions: f_pwm_gpio
+		},
+	]
+	defer {
+		unsafe { pins.free() }
+	}
+	caps := [
+		board.Capability{
+			kind:  .pwm
+			state: .unsupported
+		},
+	]
+	defer {
+		unsafe { caps.free() }
+	}
+	mut b_caps := board.new_board(board.BoardConfig{
+		id:           'cap-gate'
+		revision:     'r1'
+		arch:         'armv7e-m'
+		profile:      &prof
+		pins:         pins
+		peripherals:  []board.PeripheralSpec{}
+		capabilities: caps
+	})!
+	defer {
+		b_caps.destroy()
+	}
+	mut h_caps := new_hal(&b_caps, HalConfig{
+		max_pins:        4
+		max_peripherals: 2
+		max_generation:  4
+	})!
+	defer {
+		h_caps.destroy()
+	}
+	if _ := h_caps.claim_pin(1, .pwm_out, .alternate) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_unsupported_capability
+		errors.destroy_error(err)
+	}
+	if _ := h_caps.claim_pin(1, .gpio_out, .output_push_pull) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_unsupported_capability
+		errors.destroy_error(err)
+	}
+	assert !h_caps.is_pin_claimed(1)
+	assert h_caps.claimed_count() == 0
+}
+
+fn test_hal_copy_to_bus_fail_closed_preserves_reader_and_max_transfer_bounds() ! {
+	mut prof := realtime.new_profile('cortex-m4', 'freertos', .gc_none, .soft_deadline)!
+	defer {
+		prof.destroy()
+	}
+	mut b := make_test_board(&prof, true)!
+	defer {
+		b.destroy()
+	}
+	mut h := new_hal(&b, HalConfig{
+		max_pins:        8
+		max_peripherals: 4
+		max_generation:  8
+	})!
+	defer {
+		h.destroy()
+	}
+
+	// 1. max_transfer_bytes > max_int - 64 rejected without binding claim.
+	c_i2c := h.claim_peripheral(10, .i2c_bus)!
+	mut st_i2c := MockBusState{
+		last_tx: []u8{len: 8, cap: 8}
+	}
+	defer {
+		unsafe { st_i2c.last_tx.free() }
+	}
+	if mut bad_bus := new_bus(mut h, c_i2c, BusConfig{
+		peripheral_id:      10
+		kind:               .i2c
+		clock_hz:           400_000
+		max_transfer_bytes: max_int
+		provider_fn:        mock_bus_provider
+		user_data:          voidptr(&st_i2c)
+	}) {
+		bad_bus.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// Claim stayed unbound and works for a valid bus.
+	mut i2c := new_bus(mut h, c_i2c, BusConfig{
+		peripheral_id:      10
+		kind:               .i2c
+		clock_hz:           400_000
+		max_transfer_bytes: 8
+		provider_fn:        mock_bus_provider
+		user_data:          voidptr(&st_i2c)
+	})!
+	defer {
+		i2c.destroy()
+	}
+
+	// 2. Closed bus rejects copy_to_bus before reading from reader or mutating progress.
+	i2c.close()!
+	mut bg := bctx.background()
+	src := [u8(1), 2, 3, 4]
+	defer {
+		unsafe { src.free() }
+	}
+	mut sr_closed := SliceReader{
+		data: src
+	}
+	mut rref_closed := byteio.new_reader_ref(mock_reader_read, voidptr(&sr_closed))!
+	mut prog_closed := byteio.TransferProgress{}
+	if _ := i2c.copy_to_bus(mut bg, mut rref_closed, 0x48, 4, mut &prog_closed) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_closed
+		errors.destroy_error(err)
+	}
+	assert sr_closed.pos == 0
+	assert prog_closed.bytes_read == 0
+	assert prog_closed.bytes_written == 0
+
+	// 3. UART copy_to_bus with nonzero address rejects before reading from reader or mutating progress.
+	c_uart := h.claim_peripheral(30, .uart_port)!
+	mut st_uart := MockBusState{
+		last_tx: []u8{len: 8, cap: 8}
+	}
+	defer {
+		unsafe { st_uart.last_tx.free() }
+	}
+	mut uart := new_bus(mut h, c_uart, BusConfig{
+		peripheral_id:      30
+		kind:               .uart
+		clock_hz:           115_200
+		max_transfer_bytes: 8
+		provider_fn:        mock_bus_provider
+		user_data:          voidptr(&st_uart)
+	})!
+	defer {
+		uart.destroy()
+	}
+	mut sr_uart := SliceReader{
+		data: src
+	}
+	mut rref_uart := byteio.new_reader_ref(mock_reader_read, voidptr(&sr_uart))!
+	mut prog_uart := byteio.TransferProgress{}
+	if _ := uart.copy_to_bus(mut bg, mut rref_uart, 1, 4, mut &prog_uart) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	assert sr_uart.pos == 0
+	assert prog_uart.bytes_read == 0
+	assert prog_uart.bytes_written == 0
+	assert st_uart.calls == 0
+
+	// 4. Canceled context rejects copy_to_bus before reading from reader.
+	mut cctx, mut ccancel := bctx.with_cancel_bounded(mut bg, 4, 4)!
+	defer {
+		ccancel.close()
+		cctx.destroy()
+	}
+	ccancel.cancel()
+	mut sr_can := SliceReader{
+		data: src
+	}
+	mut rref_can := byteio.new_reader_ref(mock_reader_read, voidptr(&sr_can))!
+	mut prog_can := byteio.TransferProgress{}
+	if _ := uart.copy_to_bus(mut cctx, mut rref_can, 0, 4, mut &prog_can) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_canceled
+		errors.destroy_error(err)
+	}
+	assert sr_can.pos == 0
+	assert prog_can.bytes_read == 0
+	assert prog_can.bytes_written == 0
+
+	// 5. Cumulative transfer counters saturate at max_u64 instead of wrapping,
+	//    and copy_to_bus rejects near-max TransferProgress headroom before reading.
+	uart.tx_count = max_u64
+	uart.bytes_moved = max_u64 - 1
+	assert uart.write_bytes(&bg, 0, src)! == 4
+	assert uart.transfer_count() == max_u64
+	assert uart.bytes_transferred() == max_u64
+
+	mut sr_ovf_r := SliceReader{
+		data: src
+	}
+	mut rref_ovf_r := byteio.new_reader_ref(mock_reader_read, voidptr(&sr_ovf_r))!
+	mut prog_ovf_r := byteio.TransferProgress{
+		bytes_read:    max_u64 - 1
+		bytes_written: 0
+	}
+	if _ := uart.copy_to_bus(mut bg, mut rref_ovf_r, 0, 4, mut &prog_ovf_r) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	assert sr_ovf_r.pos == 0
+	assert prog_ovf_r.bytes_read == max_u64 - 1
+	assert prog_ovf_r.bytes_written == 0
+
+	mut sr_ovf_w := SliceReader{
+		data: src
+	}
+	mut rref_ovf_w := byteio.new_reader_ref(mock_reader_read, voidptr(&sr_ovf_w))!
+	mut prog_ovf_w := byteio.TransferProgress{
+		bytes_read:    0
+		bytes_written: max_u64 - 1
+	}
+	if _ := uart.copy_to_bus(mut bg, mut rref_ovf_w, 0, 4, mut &prog_ovf_w) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	assert sr_ovf_w.pos == 0
+	assert prog_ovf_w.bytes_read == 0
+	assert prog_ovf_w.bytes_written == max_u64 - 1
 }

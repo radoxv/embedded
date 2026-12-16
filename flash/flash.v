@@ -223,6 +223,13 @@ mut:
 	valid            bool
 }
 
+fn bitset_test_safe(bs &bitset.BitSet, idx int) bool {
+	return bs.test(idx) or {
+		errors.destroy_error(err)
+		return false
+	}
+}
+
 fn clone_owned_name(s string) string {
 	return s.clone()
 }
@@ -482,7 +489,7 @@ pub fn (mut f FlashDevice) read_page(part_id u32, rel_page u32) !FlashPage {
 	}
 	_ = f.read_into(part_id, rel_page, mut buf)!
 	abs_page := int(p.start_sector * f.pages_per_sector + rel_page)
-	is_prog := f.programmed_pages.test(abs_page) or { false }
+	is_prog := bitset_test_safe(&f.programmed_pages, abs_page)
 	has_crc := p.checksum == .crc32c && is_prog
 	crc := if has_crc { f.page_crcs[abs_page] } else { u32(0) }
 	ok = true
@@ -547,9 +554,9 @@ pub fn (mut f FlashDevice) read_into(part_id u32, rel_page u32, mut dst []u8) !i
 		f.data[byte_off + corrupt_off] ^= corrupt_mask
 	}
 
-	is_prog := f.programmed_pages.test(abs_page) or { false }
+	is_prog := bitset_test_safe(&f.programmed_pages, abs_page)
 	if p.checksum == .crc32c && is_prog {
-		crc_ok := f.page_crc_valid.test(abs_page) or { false }
+		crc_ok := bitset_test_safe(&f.page_crc_valid, abs_page)
 		if !crc_ok || actual_crc != f.page_crcs[abs_page] {
 			return errors.new_literal(err_corrupt_page, .corrupt, 'page crc32c mismatch')
 		}
@@ -610,7 +617,7 @@ pub fn (mut f FlashDevice) program_page(part_id u32, rel_page u32, data []u8) ! 
 	byte_off := int(u64(abs_page) * u64(page_sz))
 
 	if f.cfg.program_policy == .strict_erased_only {
-		if f.programmed_pages.test(abs_page) or { false } {
+		if bitset_test_safe(&f.programmed_pages, abs_page) {
 			return errors.new_literal(err_not_erased, .conflict, 'page already programmed under strict_erased_only')
 		}
 		for i in 0 .. page_sz {
@@ -695,9 +702,9 @@ pub fn (mut f FlashDevice) program_aligned(part_id u32, rel_offset u64, data []u
 	in_page_off := int(rel_offset % page_sz)
 
 	// Never let a partial aligned write whitewash an already-corrupt CRC page.
-	is_prog := f.programmed_pages.test(abs_page) or { false }
+	is_prog := bitset_test_safe(&f.programmed_pages, abs_page)
 	if p.checksum == .crc32c && is_prog {
-		crc_ok := f.page_crc_valid.test(abs_page) or { false }
+		crc_ok := bitset_test_safe(&f.page_crc_valid, abs_page)
 		cur_crc := pages.crc32c(f.data[page_byte_off..page_byte_off + int(page_sz)])
 		if !crc_ok || cur_crc != f.page_crcs[abs_page] {
 			return errors.new_literal(err_corrupt_page, .corrupt, 'cannot align-program over corrupt page')
@@ -761,6 +768,9 @@ pub fn (mut f FlashDevice) erase_sector(part_id u32, rel_sector u32) ! {
 		&& f.sector_erase_cnt[abs_sector] >= f.cfg.geometry.max_erase_cycles {
 		return errors.new_literal(err_worn_out, .limit_exceeded, 'sector erase limit reached')
 	}
+	if f.sector_erase_cnt[abs_sector] == max_u64 {
+		return errors.new_literal(err_overflow, .invalid_input, 'sector erase counter overflow')
+	}
 
 	f.write_ops++
 	if f.has_fault && f.fault.kind == .io_write_error && f.write_ops >= f.fault.after_ops {
@@ -812,7 +822,7 @@ pub fn (f &FlashDevice) wear_stats() WearStats {
 	mut worn := u32(0)
 	for i in 0 .. f.sector_erase_cnt.len {
 		c := f.sector_erase_cnt[i]
-		total += c
+		total = if total > max_u64 - c { max_u64 } else { total + c }
 		if c < min_e {
 			min_e = c
 		}

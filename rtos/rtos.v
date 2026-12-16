@@ -375,18 +375,18 @@ pub fn (mut r SpscIrqRing[T]) close() {
 }
 
 // len returns an approximate atomic count of queued elements (0 if invalid).
+// Uses modular u64 subtraction so len() stays accurate across 2^64 counter rollover;
+// loading tail before head guarantees any stale-tail snapshot where head overtakes tail
+// wraps past cap_n and reports 0.
 pub fn (r &SpscIrqRing[T]) len() int {
 	if !r.valid || r.state == unsafe { nil } {
 		return 0
 	}
 	tail := stdatomic.load_u64(&r.state.tail)
 	head := stdatomic.load_u64(&r.state.head)
-	if tail <= head {
-		return 0
-	}
 	diff := tail - head
 	if diff > u64(r.cap_n) {
-		return r.cap_n
+		return 0
 	}
 	return int(diff)
 }

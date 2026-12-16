@@ -368,6 +368,9 @@ pub fn (mut w Watchdog) kick(now clock.Instant, source_id u32) !Heartbeat {
 		w.push_event(.early_kick_rejected, w.seq, now.nanos(), .unset)
 		return errors.new_literal(err_early_kick, .conflict, 'early kick rejected')
 	}
+	if w.seq == max_u64 {
+		return errors.new_literal(err_overflow, .invalid_input, 'heartbeat sequence overflow')
+	}
 	dl := w.make_deadline(now)!
 	w.deadline = dl
 	w.has_heartbeat = true
