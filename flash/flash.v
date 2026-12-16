@@ -2,7 +2,7 @@
 // rules, monotonic wear accounting, non-overlapping partitions, CRC32C page
 // integrity, and deterministic storage.pages fault injection.
 // Explicitly discloses non-atomic writes (atomic_write_guaranteed == false).
-// Layer 0: imports base.errors, codec, collections.bitset, storage.pages.
+// Layer 0: imports base.errors, codec, collections.bitset, memory, storage.pages, sync.stdatomic.
 module flash
 
 import base.errors
@@ -10,6 +10,28 @@ import codec
 import collections.bitset
 import memory
 import storage.pages
+import sync.stdatomic
+
+struct FlashInstanceCounter {
+mut:
+	next u64 = 1
+}
+
+const flash_instance_counter = FlashInstanceCounter{}
+
+fn next_flash_instance_id() !u64 {
+	ptr := unsafe { &u64(&flash_instance_counter.next) }
+	for {
+		cur := stdatomic.load_u64(ptr)
+		if cur == max_u64 {
+			return errors.new_literal(err_overflow, .invalid_input, 'flash device instance id overflow')
+		}
+		if stdatomic.compare_and_swap_u64(ptr, cur, cur + 1) {
+			return cur
+		}
+	}
+	return 0
+}
 
 // Local stable error codes for module embedded.flash (80700..80799).
 pub const err_invalid_config = 80701
@@ -181,6 +203,7 @@ mut:
 // CRC32C verification, and fault injection. Single owner; call close()/destroy() idempotently.
 pub struct FlashDevice {
 mut:
+	instance_id      u64
 	cfg              FlashConfig
 	pages_per_sector u32
 	total_pages      u32
@@ -349,8 +372,10 @@ pub fn new_flash_memory(cfg FlashConfig, partitions []PartitionSpec) !FlashDevic
 		return errors.new_literal(err_invalid_config, .invalid_input, 'failed to initialize page_crc_valid bitset')
 	}
 
+	inst_id := next_flash_instance_id()!
 	ok = true
 	return FlashDevice{
+		instance_id:      inst_id
 		cfg:              cfg
 		pages_per_sector: pages_per_sector
 		total_pages:      total_pages

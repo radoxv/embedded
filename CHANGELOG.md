@@ -4,6 +4,56 @@ All notable changes to `radoxv/embedded` are documented in this file.
 
 ## [Unreleased]
 
+## 0.3.0
+
+- **`embedded.rtos` (`AD-68`):** add zero-allocation-after-init O(1)
+  priority-bitmap `ReadyQueue` and deterministic fixed-priority `Scheduler`:
+  - Fixed-capacity `ReadyQueue` supporting `1..256` priority classes via `1..4`
+    `u64` bitmap words + summary word (`math.bits.trailing_zeros_64` /
+    `leading_zeros_64` invoked strictly on non-zero words) and intrusive
+    array-indexed doubly-linked per-class FIFO queues keyed by
+    `TaskRef.handle.index()`, with explicit `PriorityOrder`
+    (`.lowest_value_first` / `.highest_value_first`, `.unset` fail-closed),
+    unique membership (`err_already_queued` `80513`), priority bounds
+    (`err_priority_out_of_range` `80514`), and O(1) exact generational-handle
+    `remove(ref)`.
+  - Deterministic `Scheduler` coupling `TaskTable` and `ReadyQueue` under
+    explicit `PreemptionPolicy` (`.cooperative` / `.preemptive`) with
+    `dispatch_next()`, `yield_current()`, `should_preempt()`, `transition()`,
+    `terminate()`, and `stats()` — preserving `SCHED_FIFO` head order on
+    preemption, FIFO tail rotation on yield, and O(1) removal on state
+    transitions/termination so stale `TaskRef` handles never linger.
+  - Verified with 10,000-op randomized differential oracles across 64 and 256
+    priority levels, white-box bitmap/list invariants, `-gc none` ASan/LSan/UBSan
+    (0 leaks), ThreadSanitizer (`make tsan`, 0 races), and 4 new DRIFT cases in
+    `embedded-rtos.toml`.
+- **`embedded.flash` (`AD-69`):** add wear-leveled circular append-only
+  `FlashLog` and per-partition `FlashDevice.partition_wear_stats(part_id)`:
+  - Self-framed 1-record-per-page layout (28-byte overhead: magic, version,
+    monotonic `seq >= 1`, `payload_len`, zero padding, RFC 3720 CRC32C via
+    `storage.pages.crc32c` / `kernels.bits.crc32c` bound to `partition_id`, and
+    trailing `commit_magic` ending in `0x43 != 0xff`), ensuring torn writes on
+    page `k` never invalidate previously committed records on pages `0..k - 1`.
+  - Zero-allocation-after-init on successful `append()`, `recover()`,
+    `read_at_into()`, `read_latest_into()`, and `read_by_seq_into()` over
+    `raw_page_bytes_into`, error-atomic shadow-buffer `recover()`, per-device
+    instance-ID binding (`err_device_mismatch` `80717`), pre-erase latest-record
+    integrity check, pre-program clean-page verification, explicit
+    `LogSyncPolicy` (`.no_sync`, `.sync_on_append`, `.sync_on_sector_rotate`
+    with persistent pending-sync tracking across sector completions and
+    rotations) and `is_sync_uncertain()` cleared only by a successful `sync()`,
+    and local error codes `err_record_too_large` (`80714`),
+    `err_record_not_found` (`80715`), `err_log_empty` (`80716`), and
+    `err_device_mismatch` (`80717`).
+  - Verified with 500-rotation wear-leveling oracles (`max - min <= 1` sector
+    skew across `S = 4, 16, 32`), prefix-tear torn-write recovery across
+    `0..=page_size` byte offsets under both `.strict_erased_only` and
+    `.nor_bit_clear_only` (burning `next_seq` / reconciling full-page faults
+    without duplicate sequences), exhaustive raw bit-flip and legal NOR `1->0`
+    bit-clear corruption oracles, persistent operation-prefix crash oracles
+    (`S = 2, P = 1`), `-gc none` ASan/LSan/UBSan (0 leaks), and 4 new DRIFT
+    cases in `embedded-flash.toml` (8 contracts / 76 cases total).
+
 ## 0.2.0
 
 - **`embedded.drivers` (`AD-70`):** add pure-value, zero-heap fixed comparison-network

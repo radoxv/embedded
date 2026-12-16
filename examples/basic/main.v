@@ -129,6 +129,34 @@ fn tour_rtos_watchdog_flash() ! {
 		timestamp: t0
 	}) == .ok
 
+	mut sched := rtos.new_scheduler(rtos.SchedulerConfig{
+		max_tasks:       8
+		min_priority:    0
+		max_priority:    63
+		min_stack_bytes: 256
+		max_generation:  4
+		priority_order:  .lowest_value_first
+		preemption:      .preemptive
+	})!
+	defer {
+		sched.destroy()
+	}
+	t_bg := sched.register(rtos.TaskSpec{
+		name:        'telemetry'
+		priority:    10
+		stack_bytes: 512
+	})!
+	t_ctrl := sched.register(rtos.TaskSpec{
+		name:        'control'
+		priority:    1
+		stack_bytes: 512
+	})!
+	first_run, has_first := sched.dispatch_next()!
+	assert has_first && first_run.task_id() == t_ctrl.task_id()
+	sched.transition(t_ctrl, .blocked)!
+	next_run, has_next := sched.dispatch_next()!
+	assert has_next && next_run.task_id() == t_bg.task_id()
+
 	mut wdg := watchdog.new_watchdog(watchdog.WatchdogConfig{
 		clock_domain:          .monotonic_manual
 		timeout_ns:            5_000_000
@@ -150,6 +178,14 @@ fn tour_rtos_watchdog_flash() ! {
 			id:           1
 			name:         'cfg'
 			start_sector: 0
+			sector_count: 2
+			access:       .read_write
+			checksum:     codec.ChecksumPolicy.crc32c
+		},
+		flash.PartitionSpec{
+			id:           2
+			name:         'log'
+			start_sector: 2
 			sector_count: 2
 			access:       .read_write
 			checksum:     codec.ChecksumPolicy.crc32c
@@ -180,6 +216,25 @@ fn tour_rtos_watchdog_flash() ! {
 		unsafe { page_buf.free() }
 	}
 	fl.program_page(1, 0, page_buf)!
+
+	mut flog := flash.open_flash_log(&fl, flash.FlashLogConfig{
+		partition_id: 2
+		sync_policy:  .no_sync
+	})!
+	defer {
+		flog.destroy()
+	}
+	rec_payload := [u8(0x10), 0x20, 0x30, 0x40]
+	mut rec_dst := []u8{len: 36, cap: 36}
+	defer {
+		unsafe {
+			rec_payload.free()
+			rec_dst.free()
+		}
+	}
+	seq := flog.append(mut fl, rec_payload)!
+	rec_info := flog.read_latest_into(&fl, mut rec_dst)!
+	assert rec_info.seq == seq && rec_info.payload_len == 4 && rec_dst[0] == 0x10
 }
 
 fn build_demo_board(prof &realtime.ExecutionProfile) !board.Board {

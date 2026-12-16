@@ -23,16 +23,16 @@ embedded.v                      # Layer 3: root module `embedded` (Device, Power
 board/                          # Layer 0: `embedded.board` (Board, PinSpec, PeripheralSpec, Capability, BoardProvider)
 staticmem/                      # Layer 0: `embedded.staticmem` (V6 `embedded.memory`: StaticBuffer, BorrowedBuffer, FixedPool, MemoryRegion)
 watchdog/                       # Layer 0: `embedded.watchdog` (Watchdog, Heartbeat, Health, ResetReason, WatchdogEvent)
-flash/                          # Layer 0: `embedded.flash` (FlashDevice, FlashGeometry, FlashPage, WearStats, Partition)
+flash/                          # Layer 0: `embedded.flash` (FlashDevice, FlashGeometry, FlashPage, WearStats, Partition, FlashLog)
 hal/                            # Layer 1: `embedded.hal` (Hal, Pin, Bus, Peripheral, Sample)
-rtos/                           # Layer 1: `embedded.rtos` (StaticQueue, EventFlag, InterruptEvent, TaskRef, TaskTable)
+rtos/                           # Layer 1: `embedded.rtos` (SpscIrqRing, StaticQueue, EventFlag, InterruptEvent, TaskRef, TaskTable, ReadyQueue, Scheduler)
 drivers/                        # Layer 2: `embedded.drivers` (Driver, Calibration, DeviceInfo, Reading, MedianFilter3/5/7/9)
 docs/
   architecture.md               # This document
   api-design.md                 # Design Standard 0.2 rules and API review checklist
   ownership-lifetime.md         # GC default & -gc none ownership, zero-boxing callbacks, ISR/task concurrency, error atomicity
   laws.md                       # Mathematical laws and independent oracles per module
-  contract.md                   # DRIFT 0.3 assurance boundary and 68-case scenario registry
+  contract.md                   # DRIFT 0.3 assurance boundary and 76-case scenario registry
   testing.md                    # Verification gates (unit, laws, fault/corruption, LSan, TSan, vlint, Windows check, DRIFT)
   governance.md                 # Owner-controlled DRIFT governance activation
   evidence.md                   # Evidence capture and reproducibility
@@ -41,7 +41,7 @@ docs/
 .drift/
   config.toml                   # Area configuration (owner approval required)
   profiles/embedded-api@1.toml  # Typed domain profile
-  contracts/embedded-*.toml     # 8 behavioural contracts (68 cases total)
+  contracts/embedded-*.toml     # 8 behavioural contracts (76 cases total)
 vlint.toml                      # Fail-closed schema v2 policy (gc_none = true, v_version = "0.5.3")
 examples/basic/                 # Compilable runnable tour across all 8 surfaces
 tools/                          # Dev-only scripts, tools/v-commit, and tools/drift/ (bridge, tests, runners)
@@ -67,12 +67,12 @@ radoxv/embedded (Phase 07 — Specialist / Vertical):
                                     base.{errors,clock,context}, collections.slots, tasks.byteio,
                                     vlib:{sync}
             embedded.rtos       ──► base.{errors,clock,context,realtime},
-                                    collections.{queue,slots}, memory, vlib:{sync,sync.stdatomic,time}
+                                    collections.{queue,slots}, memory, vlib:{math.bits,sync,sync.stdatomic,time}
   Layer 0:  embedded.board      ──► base.{errors,realtime}
             embedded.staticmem  ──► base.{errors,resources}, memory, memory.layout,
                                     collections.slots
             embedded.watchdog   ──► base.{errors,clock,realtime}, collections.queue
-            embedded.flash      ──► base.errors, codec, collections.bitset, memory, storage.pages
+            embedded.flash      ──► base.errors, codec, collections.bitset, memory, storage.pages, vlib:{sync.stdatomic}
 
 External runtime dependencies (zero cycles; exact tested refs in `.github/workflows/ci.yml`):
   radoxv/storage     ──► radoxv/{tasks,codec,collections,kernels,memory,base}
@@ -88,7 +88,7 @@ External runtime dependencies (zero cycles; exact tested refs in `.github/workfl
 
 | Relation kind | Modules / artifacts | Enters runtime DAG? |
 |---|---|---|
-| `runtime_import` | Edges shown above (`embedded.*`, `base.*`, `memory*`, `kernels.units`, `collections.*`, `codec`, `tasks.byteio`, `storage.pages`, `math`, `sync`, `sync.stdatomic`, `time`) | Yes |
+| `runtime_import` | Edges shown above (`embedded.*`, `base.*`, `memory*`, `kernels.units`, `collections.*`, `codec`, `tasks.byteio`, `storage.pages`, `math`, `math.bits`, `sync`, `sync.stdatomic`, `time`) | Yes |
 | `test_import` | `*_test.v` and `*_laws_test.v` files across root and all 7 submodules | No (test build only) |
 | `tool` | `tools/*.py`, `vlint`, `drift`, `tools/drift/bridges/drift_v` | No |
 | `concept` | Upstream/downstream ecosystem links (`embedded.power` in `radoxv/energy`, `net.ble`/`net.can` in IoT/Net, `ai.tiny` in AI) | No |

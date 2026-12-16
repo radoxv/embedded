@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "embedded-rtos"
-intent = "Verify lock-free SpscIrqRing zero-allocation IrqStatus semantics, task-level StaticQueue FIFO ordering and split rejected/evicted counters, closed queue FIFO drain then err_closed, caller-declared ISR blocking rejection, single-word atomic EventFlag bitmask/close/timeout, TaskTable permanent retirement lifecycle, and zero-value/unset fail-closed behaviour."
+intent = "Verify lock-free SpscIrqRing zero-allocation IrqStatus semantics, task-level StaticQueue FIFO ordering and split rejected/evicted counters, closed queue FIFO drain then err_closed, caller-declared ISR blocking rejection, single-word atomic EventFlag bitmask/close/timeout, TaskTable permanent retirement lifecycle, O(1) priority-bitmap ReadyQueue and deterministic cooperative/preemptive Scheduler dispatch/yield/removal, and zero-value/unset fail-closed behaviour."
 
 [use]
 profile = "embedded-api@1"
@@ -95,6 +95,51 @@ then.ok = false
 then.error_code = "80502"
 then.category = "invalid_input"
 then.int_output = 80501
+
+[cases.ready-queue-bitmap-priority-fifo-and-o1-remove]
+at = ["unit"]
+writes = []
+when.operation = "rtos_ready_queue_bitmap_fifo"
+then.ok = true
+then.error_code = ""
+then.int_output = 80513
+then.int_secondary = 80514
+then.bool_output = true
+then.items = [1, 2, 4, 5]
+
+[cases.scheduler-preemptive-cooperative-and-yield-fifo-rotation]
+at = ["unit"]
+writes = []
+when.operation = "rtos_scheduler_dispatch_policies"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 1
+then.bool_output = true
+then.bool_secondary = true
+then.items = [3, 1, 2]
+
+[cases.scheduler-o1-remove-on-transition-and-stale-handle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rtos_scheduler_transition_retire"
+then.ok = false
+then.error_code = "80508"
+then.category = "conflict"
+then.int_output = 80509
+then.int_secondary = 0
+then.bool_output = true
+
+[cases.scheduler-and-ready-queue-zero-value-and-unset-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "rtos_scheduler_zero_unset"
+then.ok = false
+then.error_code = "80502"
+then.category = "invalid_input"
+then.int_output = 80502
+then.int_secondary = 80501
+then.int_tertiary = 80501
 
 [approval]
 behavior_ref = "dr2b:270bb580993d"
