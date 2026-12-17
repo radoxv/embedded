@@ -32,7 +32,7 @@ and monotonic deadline-checked `BoundedReadReport`.
 
 ## Public API
 
-- `pub const version = '0.3.0'`
+- `pub const version = '0.3.1'`
 - `pub enum PowerState { unset, unknown, active, idle, low_power, sleep, off }`
 - `pub enum PowerObservation { unset, caller_declared, provider_observed, simulated_local }`
 - `pub enum DeadlinePolicy { unset, fail_on_miss, report_overrun }`
