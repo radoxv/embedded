@@ -1,7 +1,7 @@
 Module {
 	name: 'embedded'
 	description: 'Explicit-lifetime V embedded systems and HAL/RTOS interoperability library: target board inventory, static/fixed-pool memory policies, capability-checked HAL, calibrated sensor drivers, ISR-safe RTOS primitives, monotonic watchdog health monitoring, and NOR flash geometry/wear/partition simulation'
-	version: '0.3.0'
+	version: '0.3.1'
 	license: 'MIT'
 	author: 'Lukasz Radkiewicz'
 	repo_url: 'https://github.com/radoxv/embedded'

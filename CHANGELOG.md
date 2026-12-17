@@ -2,8 +2,7 @@
 
 All notable changes to `radoxv/embedded` are documented in this file.
 
-## [Unreleased]
-
+## 0.3.1
 - **`embedded.hal`:** tighten fail-closed capability and transfer validation:
   enforce canonical board capability gating in `Hal.claim_pin`
   (`err_unsupported_capability` when the board capability for the requested

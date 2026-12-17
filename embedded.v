@@ -19,7 +19,7 @@ import tasks.byteio
 import time
 
 // version is the current library release version matching v.mod.
-pub const version = '0.3.0'
+pub const version = '0.3.1'
 
 // Local stable error codes for root module embedded (80000..80099).
 pub const err_invalid_config = 80001
