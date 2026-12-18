@@ -158,3 +158,7 @@ All notable changes to `radoxv/embedded` are documented in this file.
     `program_aligned`, zero-alloc `read_into`, `raw_page_bytes_into`,
     `WearLimitPolicy`/`WearStats`, non-overlapping `Partition`, CRC32C
     integrity, and `storage.pages.FaultSpec` fault injection.
+
+## [Unreleased]
+
+- **CI (`v_deps`):** sync pinned dependency refs to v0.2.2 (storage).
