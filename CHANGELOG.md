@@ -161,6 +161,8 @@ All notable changes to `radoxv/embedded` are documented in this file.
 
 ## [Unreleased]
 
+- Require 65% line coverage per executable library source file in Linux CI.
+
 
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
 - **CI (`v_deps`):** sync pinned dependency refs to v0.2.2 (storage).
